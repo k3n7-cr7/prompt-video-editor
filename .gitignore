@@ -1,0 +1,27 @@
+# Prompt video editor. Allow only source and selected documentation by default.
+# To include another file type, add a reviewed exception below.
+*
+!*/
+!*.py
+!README.md
+!CHANGELOG.md
+!requirements.txt
+!pyproject.toml
+!.gitignore
+# Keep local environments, local settings and generated folders private.
+.venv/
+venv/
+env/
+__pycache__/
+node_modules/
+.vscode/
+.idea/
+.cache/
+build/
+dist/
+models/
+*.local.py
+secrets.py
+credentials.py
+config_private.py
+save_progress.py

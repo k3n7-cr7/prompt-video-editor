@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
-from pathlib import Path
 import re
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -683,6 +683,9 @@ def render_frame(
     )
 
 
+REFRAME_MODES = ("accurate", "fast")
+
+
 def reframe_video(
     input_path: str | Path = "input.mp4",
     output_path: str | Path = "smooth_vertical_fixed.mp4",
@@ -690,8 +693,13 @@ def reframe_video(
     duration: int | float | None = None,
     output_size: tuple[int, int] | None = None,
     ignore_bars: bool = IGNORE_BARS_FOR_DETECTION,
+    mode: str = "accurate",
 ) -> Path:
     """Reframe input_path to 9:16 or 1:1 with smooth subject tracking."""
+    normalized_mode = mode.strip().lower()
+    if normalized_mode not in REFRAME_MODES:
+        raise ValueError(f"Invalid reframe mode {mode!r}. Expected 'accurate' or 'fast'.")
+
     source = Path(input_path)
     destination = Path(output_path)
     if not source.is_file():
@@ -727,22 +735,28 @@ def reframe_video(
     )
     cuts = detect_scene_cuts(source, fps)
 
-    frontal = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-    )
-    profile = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_profileface.xml"
-    )
-    if frontal.empty() or profile.empty():
-        cap.release()
-        raise RuntimeError("OpenCV's bundled frontal/profile face detectors are missing.")
+    cascade_cls = getattr(cv2, "CascadeClassifier", None)
+    cv2_data = getattr(cv2, "data", None)
+    frontal = None
+    profile = None
+    if cascade_cls is not None and cv2_data is not None:
+        frontal = cascade_cls(cv2_data.haarcascades + "haarcascade_frontalface_default.xml")
+        profile = cascade_cls(cv2_data.haarcascades + "haarcascade_profileface.xml")
+        if frontal.empty() or profile.empty():
+            frontal, profile = None, None
+    if frontal is None or profile is None:
+        print(
+            "Warning: OpenCV Haar face detectors are unavailable (OpenCV <5 required); "
+            "skipping Haar face detection.",
+            flush=True,
+        )
 
-    detector = PersonDetector()
+    detector = PersonDetector() if normalized_mode == "accurate" else None
     interval = max(1, round(fps / DETECTIONS_PER_SECOND))
     person_every = max(1, round(DETECTIONS_PER_SECOND / PERSON_DETECTIONS_PER_SECOND))
     print(
         f"Picture area: {width}x{bottom - top} "
-        f"(black borders ignored for detection: {top > 0 or bottom < height})",
+        f"(black borders ignored for detection: {top > 0 or bottom < height}, mode={normalized_mode})",
         flush=True,
     )
 
@@ -761,11 +775,15 @@ def reframe_video(
             ok, frame = cap.read()
             if not ok:
                 break
-            faces = find_faces(frame, frontal, profile, top, bottom)
+            faces = (
+                find_faces(frame, frontal, profile, top, bottom)
+                if frontal is not None and profile is not None
+                else []
+            )
             sample_index = (frame_index - current_start) // interval
             people = (
                 detector.find(frame, top, bottom)
-                if sample_index % person_every == 0
+                if detector is not None and sample_index % person_every == 0
                 else None
             )
             samples.append((frame_index, people, faces))
@@ -807,7 +825,12 @@ def reframe_video(
         str(temp),
     ]
     rendered = 0
-    process = subprocess.Popen(command, stdin=subprocess.PIPE)
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
     try:
         for center, view in zip(path, view_widths):
             ok, frame = cap.read()
@@ -821,8 +844,12 @@ def reframe_video(
                 print(f"Rendered {rendered / fps:.0f} seconds...", flush=True)
         assert process.stdin is not None
         process.stdin.close()
-        if process.wait() != 0 or rendered != len(path):
-            raise RuntimeError("Rendering failed or did not complete.")
+        stderr_bytes = process.stderr.read() if process.stderr is not None else b""
+        exit_code = process.wait()
+        if exit_code != 0 or rendered != len(path):
+            err_tail = stderr_bytes.decode(errors="replace")[-500:].strip()
+            detail = f": {err_tail}" if err_tail else ""
+            raise RuntimeError(f"Rendering failed or did not complete{detail}")
         temp.replace(destination)
     except BaseException:
         if process.poll() is None:

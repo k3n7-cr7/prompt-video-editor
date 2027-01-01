@@ -1,44 +1,30 @@
-import subprocess
+"""Quick CLI utility to test AI instruction parsing via Ollama."""
+
+from __future__ import annotations
+
+import argparse
 import json
+from pathlib import Path
+import sys
 
-user_input = input("Enter your editing command: ")
+SRC_DIR = Path(__file__).resolve().parent / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-prompt = f"""
-You are an AI video editing command parser.
+from prompt_video_editor.parser import DEFAULT_OLLAMA_MODEL, parse_instruction  # noqa: E402
 
-Convert the user command into JSON.
 
-Available settings:
-- duration: integer in seconds, or null
-- subtitles: true or false
-- subtitle_color: color name
-- zoom: true or false
-- style: normal or cinematic
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Test Ollama AI command parsing.")
+    parser.add_argument("prompt", nargs="?", default=None, help="Editing instruction to parse.")
+    parser.add_argument("--model", default=DEFAULT_OLLAMA_MODEL, help="Ollama model name.")
+    args = parser.parse_args()
 
-Default settings:
-- duration: null
-- subtitles: false
-- subtitle_color: white
-- zoom: false
-- style: normal
+    command = args.prompt if args.prompt is not None else input("Enter your editing command: ")
+    settings = parse_instruction(command, model=args.model)
+    print(json.dumps(settings.to_dict(), indent=4))
+    return 0
 
-Return only valid JSON.
-Do not include explanations or markdown.
 
-User command: {user_input}
-"""
-
-result = subprocess.run(
-    ["ollama", "run", "qwen3.5:4b", "--think=false", prompt],
-    capture_output=True,
-    text=True,
-    encoding="utf-8"
-)
-
-try:
-    settings = json.loads(result.stdout.strip())
-    print(json.dumps(settings, indent=4))
-except json.JSONDecodeError:
-    print("Invalid AI response:")
-    print(result.stdout)
-    print(result.stderr)
+if __name__ == "__main__":
+    raise SystemExit(main())

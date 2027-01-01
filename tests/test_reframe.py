@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -15,6 +16,7 @@ from prompt_video_editor.reframe import (
     overlap,
     person_tracks,
     plan_shot,
+    reframe_video,
     render_frame,
     select_torch_device,
     smooth_path,
@@ -126,3 +128,8 @@ def test_render_frame_outputs_expected_dimensions() -> None:
 
     wide_out = render_frame(frame, center=960.0, view_width=754, geometry=geom)
     assert wide_out.shape == (1920, 1080, 3)
+
+
+def test_reframe_video_validates_mode(tmp_path) -> None:
+    with pytest.raises(ValueError, match="Invalid reframe mode"):
+        reframe_video(tmp_path / "in.mp4", tmp_path / "out.mp4", mode="turbo")

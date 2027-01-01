@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import argparse
-from fractions import Fraction
 import hashlib
 import json
 import math
-from pathlib import Path
 import queue
 import subprocess
 import sys
 import tempfile
 import threading
+from fractions import Fraction
+from pathlib import Path
 from typing import Sequence
 
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -238,8 +238,8 @@ def edit_point(pts: list[list[int]], start: int, frame: int, x: int, hold: bool 
 
 def editor(p: Project, explicit_output: str | Path | None = None) -> None:
     """Launch the Tkinter interactive framing repair GUI."""
-    from copy import deepcopy
     import tkinter as tk
+    from copy import deepcopy
     from tkinter import messagebox
 
     win = tk.Tk()

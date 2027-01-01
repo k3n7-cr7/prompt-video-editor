@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import subprocess
+from pathlib import Path
+
 import pytest
 
 from prompt_video_editor.cli import main as cli_main
@@ -191,3 +192,40 @@ def test_cli_dry_run_outputs_settings(
     parsed = json.loads(captured.out[json_start:])
     assert parsed["duration"] == 20
     assert parsed["aspect_ratio"] == "9:16"
+
+
+def test_cli_preset_and_settings_json_bypass_ollama(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fail_ollama(*_args, **_kwargs):
+        raise AssertionError("Ollama should not be called with --preset or --settings-json")
+
+    monkeypatch.setattr("prompt_video_editor.cli.parse_instruction", fail_ollama)
+
+    assert cli_main(["--preset", "shorts", "--dry-run"]) == 0
+    out_preset = capsys.readouterr().out
+    parsed_preset = json.loads(out_preset[out_preset.index("{") :])
+    assert parsed_preset["duration"] == 60
+    assert parsed_preset["zoom"] is True
+
+    assert (
+        cli_main(
+            [
+                "--settings-json",
+                '{"aspect_ratio": "1:1", "style": "cinematic"}',
+                "--subtitle-position",
+                "top",
+                "--language",
+                "en",
+                "--reframe-mode",
+                "fast",
+                "--dry-run",
+            ]
+        )
+        == 0
+    )
+    out_json = capsys.readouterr().out
+    parsed_json = json.loads(out_json[out_json.index("{") :])
+    assert parsed_json["aspect_ratio"] == "1:1"
+    assert parsed_json["style"] == "cinematic"

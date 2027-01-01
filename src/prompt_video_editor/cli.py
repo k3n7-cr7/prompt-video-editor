@@ -7,20 +7,27 @@ import json
 import sys
 from typing import Sequence
 
-from prompt_video_editor.parser import DEFAULT_OLLAMA_MODEL, parse_instruction
-from prompt_video_editor.pipeline import PipelineOptions, run_pipeline
+from prompt_video_editor.parser import (
+    DEFAULT_OLLAMA_MODEL,
+    PRESETS,
+    get_preset_settings,
+    parse_instruction,
+    parse_settings_json,
+)
+from prompt_video_editor.pipeline import REFRAME_MODES, PipelineOptions, run_pipeline
 from prompt_video_editor.silence import (
     DEFAULT_MIN_SILENCE,
     DEFAULT_NOISE_DB,
     DEFAULT_PADDING,
 )
+from prompt_video_editor.subtitles import SUBTITLE_POSITIONS
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="prompt-video-editor",
-        description="Edit a video from a natural-language prompt using Ollama, Whisper, and FFmpeg.",
+        description="Edit a video from a natural-language prompt, preset, or JSON settings.",
     )
     parser.add_argument(
         "-i", "--input",
@@ -35,7 +42,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-p", "--prompt",
         default=None,
-        help="Editing instruction. If omitted, prompts interactively.",
+        help="Editing instruction. If omitted (and no --preset/--settings-json), prompts interactively.",
+    )
+    parser.add_argument(
+        "--preset",
+        choices=sorted(PRESETS),
+        default=None,
+        help="Use a built-in editing preset without invoking Ollama.",
+    )
+    parser.add_argument(
+        "--settings-json",
+        default=None,
+        help="Explicit JSON editing settings string (bypasses Ollama).",
     )
     parser.add_argument(
         "--ollama-model",
@@ -46,6 +64,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--whisper-model",
         default="base",
         help="Whisper model size for subtitle transcription (default: base).",
+    )
+    parser.add_argument(
+        "--language",
+        default=None,
+        help="Optional spoken language code for Whisper (e.g. en, es, hi).",
+    )
+    parser.add_argument(
+        "--subtitle-position",
+        choices=sorted(SUBTITLE_POSITIONS),
+        default="bottom",
+        help="Vertical subtitle alignment (default: bottom).",
     )
     parser.add_argument(
         "--noise-db",
@@ -87,6 +116,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Disable pop-scale ASS animation on subtitles.",
     )
     parser.add_argument(
+        "--reframe-mode",
+        choices=REFRAME_MODES,
+        default="accurate",
+        help="Subject tracking mode: 'accurate' (face+person) or 'fast' (Haar face-only, no PyTorch).",
+    )
+    parser.add_argument(
         "--fast-crop",
         action="store_true",
         help="Use static FFmpeg center crop instead of subject-tracking smart reframe.",
@@ -99,7 +134,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Parse the instruction into JSON settings and exit without rendering.",
+        help="Parse/resolve editing settings and exit without rendering.",
     )
     return parser
 
@@ -109,13 +144,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    instruction = args.prompt
-    if instruction is None:
-        instruction = input("How do you want to edit your video? ")
-
-    print("Understanding your instructions...")
     try:
-        settings = parse_instruction(instruction, model=args.ollama_model)
+        if args.settings_json is not None:
+            settings = parse_settings_json(args.settings_json)
+        elif args.preset is not None:
+            settings = get_preset_settings(args.preset)
+        else:
+            instruction = args.prompt
+            if instruction is None:
+                instruction = input("How do you want to edit your video? ")
+            print("Understanding your instructions...")
+            settings = parse_instruction(instruction, model=args.ollama_model)
     except (ValueError, RuntimeError, FileNotFoundError) as exc:
         print(f"Error parsing instructions: {exc}", file=sys.stderr)
         return 1
@@ -135,6 +174,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         uppercase=not args.no_uppercase,
         words_per_caption=args.words_per_caption,
         animate_captions=not args.no_animate,
+        subtitle_position=args.subtitle_position,
+        whisper_language=args.language,
+        reframe_mode=args.reframe_mode,
         fast_crop=args.fast_crop,
         keep_temp=args.keep_temp,
     )

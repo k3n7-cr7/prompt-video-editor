@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 from pathlib import Path
+
 import pytest
 
 from prompt_video_editor.framing_editor import (

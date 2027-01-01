@@ -1,11 +1,11 @@
-"""AI natural-language command parser backed by Ollama."""
+"""AI natural-language command parser backed by Ollama, plus built-in presets."""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
 import json
 import re
 import subprocess
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from prompt_video_editor.media import ensure_binary
@@ -33,6 +33,69 @@ class EditSettings:
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dictionary representation."""
         return asdict(self)
+
+
+PRESETS: dict[str, EditSettings] = {
+    "reels": EditSettings(
+        duration=None,
+        subtitles=True,
+        subtitle_color="yellow",
+        remove_silence=True,
+        aspect_ratio="9:16",
+        zoom=False,
+        style="normal",
+    ),
+    "shorts": EditSettings(
+        duration=60,
+        subtitles=True,
+        subtitle_color="yellow",
+        remove_silence=True,
+        aspect_ratio="9:16",
+        zoom=True,
+        style="normal",
+    ),
+    "square": EditSettings(
+        duration=None,
+        subtitles=True,
+        subtitle_color="white",
+        remove_silence=True,
+        aspect_ratio="1:1",
+        zoom=False,
+        style="normal",
+    ),
+    "podcast": EditSettings(
+        duration=None,
+        subtitles=True,
+        subtitle_color="white",
+        remove_silence=True,
+        aspect_ratio="16:9",
+        zoom=False,
+        style="normal",
+    ),
+    "cinematic": EditSettings(
+        duration=None,
+        subtitles=False,
+        subtitle_color="white",
+        remove_silence=False,
+        aspect_ratio="16:9",
+        zoom=True,
+        style="cinematic",
+    ),
+}
+
+
+def get_preset_settings(name: str) -> EditSettings:
+    """Return a built-in deterministic EditSettings preset by name."""
+    key = name.strip().lower()
+    if key not in PRESETS:
+        choices = ", ".join(sorted(PRESETS))
+        raise ValueError(f"Unknown preset {name!r}. Choose one of: {choices}.")
+    return PRESETS[key]
+
+
+def parse_settings_json(raw_json: str) -> EditSettings:
+    """Parse and validate explicit JSON editing settings without calling Ollama."""
+    return validate_settings(extract_json_object(raw_json))
 
 
 def build_parser_prompt(user_input: str) -> str:

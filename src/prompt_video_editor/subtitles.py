@@ -14,6 +14,12 @@ ASS_COLORS: dict[str, str] = {
     "pink": "&H00CBC0FF",
 }
 
+SUBTITLE_POSITIONS: dict[str, int] = {
+    "bottom": 2,
+    "center": 5,
+    "top": 8,
+}
+
 POP_ANIMATION = (
     r"{\fscx75\fscy75"
     r"\t(0,100,\fscx115\fscy115)"
@@ -100,16 +106,23 @@ def build_ass_document(
     uppercase: bool = True,
     words_per_caption: int = 1,
     animate: bool = True,
+    position: str = "bottom",
 ) -> str:
     """Render an ASS subtitle script scaled to the target video resolution."""
     if width <= 0 or height <= 0:
         raise ValueError("Subtitle PlayRes dimensions must be positive.")
 
+    pos_key = position.strip().lower()
+    if pos_key not in SUBTITLE_POSITIONS:
+        choices = ", ".join(SUBTITLE_POSITIONS)
+        raise ValueError(f"Invalid subtitle position {position!r}. Choose one of: {choices}.")
+
+    alignment = SUBTITLE_POSITIONS[pos_key]
     selected_color = ASS_COLORS.get(color, ASS_COLORS["yellow"])
     font_size = max(16, round(min(width, height) * 0.088) if width < height else round(height * 0.065))
     if (width, height) == (1080, 1920):
         font_size = round(height * 0.052)
-    margin_v = round(height * 0.094)
+    margin_v = 0 if alignment == 5 else round(height * 0.094)
 
     header = (
         "[Script Info]\n"
@@ -122,7 +135,7 @@ def build_ass_document(
         "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
         f"Style: Default,{font_name},{font_size},{selected_color},"
-        f"&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,5,2,2,30,30,{margin_v},1\n\n"
+        f"&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,5,2,{alignment},30,30,{margin_v},1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
@@ -153,6 +166,8 @@ def generate_subtitles(
     uppercase: bool = True,
     words_per_caption: int = 1,
     animate: bool = True,
+    position: str = "bottom",
+    language: str | None = None,
 ) -> Path:
     """Transcribe video_path with Whisper and write an ASS subtitle file."""
     import whisper
@@ -161,7 +176,10 @@ def generate_subtitles(
     model = whisper.load_model(whisper_model)
 
     print("Transcribing video...")
-    result = model.transcribe(str(video_path), word_timestamps=True)
+    transcribe_kwargs: dict[str, Any] = {"word_timestamps": True}
+    if language:
+        transcribe_kwargs["language"] = language
+    result = model.transcribe(str(video_path), **transcribe_kwargs)
 
     ass_content = build_ass_document(
         segments=result.get("segments", []),
@@ -173,6 +191,7 @@ def generate_subtitles(
         uppercase=uppercase,
         words_per_caption=words_per_caption,
         animate=animate,
+        position=position,
     )
 
     ass_path = Path(output_ass_path)

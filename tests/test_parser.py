@@ -3,14 +3,32 @@
 from __future__ import annotations
 
 import subprocess
+
 import pytest
 
 from prompt_video_editor.parser import (
+    PRESETS,
     EditSettings,
     extract_json_object,
+    get_preset_settings,
     parse_instruction,
+    parse_settings_json,
     validate_settings,
 )
+
+
+def test_presets_and_settings_json() -> None:
+    assert set(PRESETS) == {"reels", "shorts", "square", "podcast", "cinematic"}
+    reels = get_preset_settings("Reels")
+    assert reels.aspect_ratio == "9:16"
+    assert reels.remove_silence is True
+
+    with pytest.raises(ValueError, match="Unknown preset"):
+        get_preset_settings("unknown")
+
+    parsed = parse_settings_json('{"aspect_ratio": "1:1", "zoom": true}')
+    assert parsed.aspect_ratio == "1:1"
+    assert parsed.zoom is True
 
 
 def test_extract_json_object_plain() -> None:

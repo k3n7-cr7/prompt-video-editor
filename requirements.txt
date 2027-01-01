@@ -1,9 +1,14 @@
 numpy>=1.24
 openai-whisper>=20231117
 opencv-python>=4.8,<5
+# Web UI / local server:
+fastapi>=0.110
+uvicorn>=0.27
+python-multipart>=0.0.9
 # Optional for accurate person-tracking reframe (reframe mode='accurate'):
 torch>=2.1
 torchvision>=0.16
 # Development / testing / linting:
+httpx>=0.27
 pytest>=7.4
 ruff>=0.4

@@ -16,12 +16,16 @@ from prompt_video_editor.silence import (
 
 def test_compute_keep_segments_with_padding() -> None:
     keep = compute_keep_segments([1.0, 5.0], [2.0, 6.0], total_duration=10.0, padding=0.10)
-    assert keep == pytest.approx([(0.0, 1.1), (1.9, 5.1), (5.9, 10.0)])
+    expected = [(0.0, 1.1), (1.9, 5.1), (5.9, 10.0)]
+    assert len(keep) == len(expected)
+    for got, want in zip(keep, expected):
+        assert got == pytest.approx(want)
 
 
 def test_compute_keep_segments_trailing_unclosed_silence() -> None:
     keep = compute_keep_segments([4.0], [], total_duration=6.0, padding=0.10)
-    assert keep == pytest.approx([(0.0, 4.1)])
+    assert len(keep) == 1
+    assert keep[0] == pytest.approx((0.0, 4.1))
 
 
 def test_compute_keep_segments_entire_clip_silent() -> None:

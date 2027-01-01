@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +19,7 @@ class VideoInfo:
     height: int
     duration: float
     has_audio: bool
+    fps: float = 30.0
 
 
 def ensure_binary(name: str) -> str:
@@ -29,8 +32,18 @@ def ensure_binary(name: str) -> str:
     return path
 
 
+def _parse_fps(raw_rate: str | None) -> float:
+    if not raw_rate or raw_rate in ("0/0", "N/A"):
+        return 30.0
+    try:
+        fps = float(Fraction(raw_rate))
+    except (ValueError, ZeroDivisionError):
+        return 30.0
+    return fps if math.isfinite(fps) and fps > 0 else 30.0
+
+
 def probe_video_info(video_path: str | Path) -> VideoInfo:
-    """Probe dimensions, duration, and audio presence using ffprobe."""
+    """Probe dimensions, duration, FPS, and audio presence using ffprobe."""
     path = Path(video_path)
     if not path.is_file():
         raise FileNotFoundError(f"Input video not found: {path}")
@@ -40,7 +53,7 @@ def probe_video_info(video_path: str | Path) -> VideoInfo:
         [
             "ffprobe",
             "-v", "error",
-            "-show_entries", "stream=codec_type,width,height:format=duration",
+            "-show_entries", "stream=codec_type,width,height,avg_frame_rate:format=duration",
             "-of", "json",
             str(path),
         ],
@@ -68,4 +81,5 @@ def probe_video_info(video_path: str | Path) -> VideoInfo:
         height=int(video_stream["height"]),
         duration=float(raw_duration),
         has_audio=has_audio,
+        fps=_parse_fps(video_stream.get("avg_frame_rate")),
     )

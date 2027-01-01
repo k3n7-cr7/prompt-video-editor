@@ -10,6 +10,7 @@ import tempfile
 
 from prompt_video_editor.media import VideoInfo, ensure_binary, probe_video_info
 from prompt_video_editor.parser import EditSettings
+from prompt_video_editor.reframe import ASPECT_SPECS as SMART_REFRAME_ASPECTS, reframe_video
 from prompt_video_editor.silence import (
     DEFAULT_MIN_SILENCE,
     DEFAULT_NOISE_DB,
@@ -37,6 +38,7 @@ class PipelineOptions:
     uppercase: bool = True
     words_per_caption: int = 1
     animate_captions: bool = True
+    fast_crop: bool = False
     keep_temp: bool = False
 
 
@@ -56,19 +58,52 @@ def escape_ffmpeg_filter_path(path: Path) -> str:
     return f"'{value}'"
 
 
+def build_zoom_filter(width: int, height: int, fps: float = 30.0) -> str:
+    """Build a subtle dynamic push-in/out FFmpeg zoompan filter preserving FPS and size."""
+    safe_fps = fps if fps > 0 else 30.0
+    return (
+        "zoompan="
+        "z='1+0.06*abs(sin(PI*it/6))':"
+        "x='iw/2-(iw/zoom/2)':"
+        "y='ih/2-(ih/zoom/2)':"
+        f"d=1:s={width}x{height}:fps={safe_fps:g},"
+        "setsar=1"
+    )
+
+
+def build_cinematic_filters() -> list[str]:
+    """Build subtle filmic contrast, warm-highlight/cool-shadow balance, and vignette filters."""
+    return [
+        "eq=contrast=1.08:saturation=1.12:brightness=-0.02",
+        "colorbalance=rs=0.02:gs=0.0:bs=-0.03:rh=0.02:gh=0.01:bh=-0.02",
+        "vignette=PI/5",
+    ]
+
+
 def build_video_filters(
     aspect_ratio: str,
     ass_path: Path | None = None,
+    *,
+    already_framed: bool = False,
+    zoom: bool = False,
+    style: str = "normal",
+    target_width: int = 1080,
+    target_height: int = 1920,
+    fps: float = 30.0,
 ) -> list[str]:
     """Build the ordered FFmpeg -vf filter chain."""
     filters: list[str] = []
-    if aspect_ratio in RESOLUTIONS:
+    if not already_framed and aspect_ratio in RESOLUTIONS:
         width, height = RESOLUTIONS[aspect_ratio]
         filters.append(
             f"scale={width}:{height}:"
             "force_original_aspect_ratio=increase,"
             f"crop={width}:{height},setsar=1"
         )
+    if zoom:
+        filters.append(build_zoom_filter(target_width, target_height, fps=fps))
+    if style == "cinematic":
+        filters.extend(build_cinematic_filters())
     if ass_path is not None:
         filters.append(f"ass={escape_ffmpeg_filter_path(ass_path)}")
     return filters
@@ -108,19 +143,13 @@ def run_pipeline(
     settings: EditSettings,
     options: PipelineOptions | None = None,
 ) -> Path:
-    """Execute silence removal, captioning, aspect framing, and FFmpeg export."""
+    """Execute silence removal, smart reframing, captioning, effects, and FFmpeg export."""
     opts = options or PipelineOptions()
     source = Path(input_path)
     destination = Path(output_path)
 
     ensure_binary("ffmpeg")
     info = probe_video_info(source)
-
-    if settings.zoom or settings.style != "normal":
-        print(
-            "Note: 'zoom' and 'cinematic' style effects are scheduled in issue #12 "
-            "and will be ignored in this render."
-        )
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temp_root = Path(tempfile.mkdtemp(prefix="pve_"))
@@ -143,7 +172,21 @@ def run_pipeline(
         target_width, target_height = resolve_target_dimensions(
             settings.aspect_ratio, info
         )
-        if settings.aspect_ratio in RESOLUTIONS:
+        already_framed = False
+
+        if settings.aspect_ratio in SMART_REFRAME_ASPECTS and not opts.fast_crop:
+            print(f"\nSmart reframing video to {settings.aspect_ratio}...")
+            reframed_path = temp_root / "reframed.mp4"
+            working_video = reframe_video(
+                input_path=working_video,
+                output_path=reframed_path,
+                aspect_ratio=settings.aspect_ratio,
+                duration=settings.duration,
+                output_size=(target_width, target_height),
+            )
+            info = probe_video_info(working_video)
+            already_framed = True
+        elif settings.aspect_ratio in RESOLUTIONS:
             print(f"Converting video to {settings.aspect_ratio}...")
 
         ass_path: Path | None = None
@@ -165,7 +208,16 @@ def run_pipeline(
                     animate=opts.animate_captions,
                 )
 
-        filters = build_video_filters(settings.aspect_ratio, ass_path=ass_path)
+        filters = build_video_filters(
+            settings.aspect_ratio,
+            ass_path=ass_path,
+            already_framed=already_framed,
+            zoom=settings.zoom,
+            style=settings.style,
+            target_width=target_width,
+            target_height=target_height,
+            fps=info.fps,
+        )
         command = build_ffmpeg_command(
             source_path=working_video,
             output_path=destination,

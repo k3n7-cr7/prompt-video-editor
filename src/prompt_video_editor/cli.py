@@ -87,6 +87,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Disable pop-scale ASS animation on subtitles.",
     )
     parser.add_argument(
+        "--fast-crop",
+        action="store_true",
+        help="Use static FFmpeg center crop instead of subject-tracking smart reframe.",
+    )
+    parser.add_argument(
         "--keep-temp",
         action="store_true",
         help="Preserve intermediate temporary files instead of cleaning them up.",
@@ -130,6 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         uppercase=not args.no_uppercase,
         words_per_caption=args.words_per_caption,
         animate_captions=not args.no_animate,
+        fast_crop=args.fast_crop,
         keep_temp=args.keep_temp,
     )
 

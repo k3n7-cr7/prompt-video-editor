@@ -3,6 +3,9 @@
 *
 !*/
 !*.py
+!*.html
+!*.css
+!*.js
 !README.md
 !CHANGELOG.md
 !requirements.txt

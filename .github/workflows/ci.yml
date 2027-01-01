@@ -42,7 +42,7 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest numpy "opencv-python-headless>=4.8,<5"
+          python -m pip install pytest numpy "opencv-python-headless>=4.8,<5" fastapi httpx python-multipart
 
       - name: Run unit tests
         run: PYTHONPATH=src pytest -m "not integration" -v

@@ -76,6 +76,13 @@ pip install -r requirements.txt
 
 ## Usage
 
+### 0. Studio Web UI (Local Server)
+```bash
+python serve.py --port 8000
+# or: prompt-video-editor-ui --port 8000
+```
+Open `http://127.0.0.1:8000` in your browser for drag-and-drop uploads, AI prompt parsing, live subtitle/style preview, and one-click MP4 rendering.
+
 ### 1. Natural-Language Prompt Mode (Ollama)
 ```bash
 python main.py \

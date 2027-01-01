@@ -7,10 +7,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Anton&family=Bangers&family=Bebas+Neue&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;600;700&family=Montserrat:wght@700;800&family=Poppins:wght@600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <div class="grain-overlay" aria-hidden="true"></div>
@@ -393,14 +393,54 @@
               <label for="wordsPerCaption">Words / Cue</label>
               <input type="number" id="wordsPerCaption" min="1" max="10" value="1" />
             </div>
-            <div class="mini-field">
-              <label for="fontName">Font</label>
-              <input type="text" id="fontName" value="Arial" />
+          </div>
+
+          <div class="font-picker-wrap">
+            <div class="slider-head">
+              <label>Font Style</label>
+              <span class="mono-val" id="activeFontLabel">Arial</span>
             </div>
-            <div class="mini-field">
-              <label for="whisperLang">Language</label>
-              <input type="text" id="whisperLang" placeholder="Auto" />
+            <div class="font-grid" id="fontPicker">
+              <button type="button" class="font-card active" data-font="Arial" style="font-family: Arial, sans-serif;">
+                <span class="fc-sample">Aa</span><span class="fc-name">Arial</span>
+              </button>
+              <button type="button" class="font-card" data-font="Montserrat" style="font-family: 'Montserrat', sans-serif; font-weight: 800;">
+                <span class="fc-sample">Aa</span><span class="fc-name">Montserrat</span>
+              </button>
+              <button type="button" class="font-card" data-font="Anton" style="font-family: 'Anton', Impact, sans-serif;">
+                <span class="fc-sample">Aa</span><span class="fc-name">Anton</span>
+              </button>
+              <button type="button" class="font-card" data-font="Bebas Neue" style="font-family: 'Bebas Neue', Impact, sans-serif;">
+                <span class="fc-sample">Aa</span><span class="fc-name">Bebas Neue</span>
+              </button>
+              <button type="button" class="font-card" data-font="Bangers" style="font-family: 'Bangers', cursive, sans-serif;">
+                <span class="fc-sample">Aa</span><span class="fc-name">Bangers</span>
+              </button>
+              <button type="button" class="font-card" data-font="Poppins" style="font-family: 'Poppins', sans-serif; font-weight: 700;">
+                <span class="fc-sample">Aa</span><span class="fc-name">Poppins</span>
+              </button>
+              <button type="button" class="font-card" data-font="Impact" style="font-family: Impact, 'Arial Black', sans-serif;">
+                <span class="fc-sample">Aa</span><span class="fc-name">Impact</span>
+              </button>
+              <button type="button" class="font-card" data-font="Space Grotesk" style="font-family: 'Space Grotesk', sans-serif; font-weight: 700;">
+                <span class="fc-sample">Aa</span><span class="fc-name">Space</span>
+              </button>
+              <button type="button" class="font-card" data-font="Instrument Serif" style="font-family: 'Instrument Serif', Georgia, serif; font-style: italic;">
+                <span class="fc-sample">Aa</span><span class="fc-name">Serif</span>
+              </button>
+              <button type="button" class="font-card" data-font="JetBrains Mono" style="font-family: 'JetBrains Mono', monospace;">
+                <span class="fc-sample">Aa</span><span class="fc-name">Mono</span>
+              </button>
+              <button type="button" class="font-card font-card-custom" data-font="__custom__">
+                <span class="fc-sample">+</span><span class="fc-name">Custom</span>
+              </button>
             </div>
+            <input type="text" id="fontName" class="hidden custom-font-input" value="Arial" placeholder="Type installed system font name…" />
+          </div>
+
+          <div class="mini-field" style="margin-top: 9px;">
+            <label for="whisperLang">Language</label>
+            <input type="text" id="whisperLang" placeholder="Auto-detect (e.g. en, hi, es)" />
           </div>
 
           <div class="check-strip">
@@ -471,6 +511,6 @@
   </div>
 
   <div class="toast-stack" id="toastStack"></div>
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

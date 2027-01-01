@@ -1741,6 +1741,81 @@ body.playing .wf-bar:nth-child(3n):not(.cut) {
   box-shadow: 2px 2px 0 var(--ink);
 }
 
+/* Visual Font Picker */
+.font-picker-wrap {
+  margin-top: 11px;
+}
+
+.font-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.font-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 6px 4px;
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+  background: var(--well);
+  color: var(--ink);
+  cursor: pointer;
+  transition: 0.1s ease;
+}
+
+.font-card:hover {
+  background: var(--paper);
+  transform: translateY(-1px);
+  box-shadow: 2px 2px 0 var(--ink);
+}
+
+.font-card.active {
+  background: var(--lime);
+  box-shadow: var(--shadow-sm);
+  transform: translate(-1px, -1px);
+}
+
+.fc-sample {
+  font-size: 18px;
+  line-height: 1.05;
+}
+
+.fc-name {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.font-card-custom {
+  border-style: dashed;
+}
+
+.custom-font-input {
+  width: 100%;
+  margin-top: 7px;
+  background: var(--paper);
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+  color: var(--ink);
+  padding: 7px 10px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 600;
+  outline: none;
+  box-shadow: 2px 2px 0 var(--ink);
+}
+
 .check-strip {
   display: flex;
   gap: 14px;

@@ -1,3 +1,16 @@
+const FONT_CSS_MAP = {
+  "Arial": "Arial, sans-serif",
+  "Montserrat": "'Montserrat', sans-serif",
+  "Anton": "'Anton', Impact, sans-serif",
+  "Bebas Neue": "'Bebas Neue', Impact, sans-serif",
+  "Bangers": "'Bangers', cursive, sans-serif",
+  "Poppins": "'Poppins', sans-serif",
+  "Impact": "Impact, 'Arial Black', sans-serif",
+  "Space Grotesk": "'Space Grotesk', sans-serif",
+  "Instrument Serif": "'Instrument Serif', Georgia, serif",
+  "JetBrains Mono": "'JetBrains Mono', monospace",
+};
+
 const COLOR_HEX = {
   yellow: "#f5c518",
   white: "#f4efe6",
@@ -180,6 +193,11 @@ function syncUI() {
   el("jsonPreview").textContent = JSON.stringify(s, null, 2);
 
   // Caption overlay preview
+  const activeFont = (el("fontName").value || "Arial").trim() || "Arial";
+  const fontCss = FONT_CSS_MAP[activeFont] || `'${activeFont}', Arial, sans-serif`;
+  const fontStyleVal = activeFont === "Instrument Serif" ? "italic" : "normal";
+  if (el("activeFontLabel")) el("activeFontLabel").textContent = activeFont;
+
   const cap = el("captionPreview");
   const pos = el("subtitlePos").value;
   cap.classList.toggle("hidden", !s.subtitles || state.activeTab === "output");
@@ -187,6 +205,8 @@ function syncUI() {
   if (pos === "top") cap.classList.add("pos-top");
   if (pos === "center") cap.classList.add("pos-center");
   cap.style.color = COLOR_HEX[s.subtitle_color] || COLOR_HEX.yellow;
+  cap.style.fontFamily = fontCss;
+  cap.style.fontStyle = fontStyleVal;
   cap.textContent = el("uppercaseCheck").checked ? "YOUR CAPTION HERE" : "Your caption here";
 
   el("aspectFrame").classList.toggle(
@@ -223,6 +243,8 @@ function syncUI() {
     if (s.zoom) extras.push("ZOOM");
     heroMeta.textContent = [s.aspect_ratio.toUpperCase(), s.style.toUpperCase(), ...extras].join(" · ");
     heroCap.style.color = COLOR_HEX[s.subtitle_color] || COLOR_HEX.yellow;
+    heroCap.style.fontFamily = fontCss;
+    heroCap.style.fontStyle = fontStyleVal;
     heroCap.classList.toggle("off", !s.subtitles);
     heroCap.textContent = s.subtitles
       ? el("uppercaseCheck").checked
@@ -564,6 +586,26 @@ function wireEvents() {
       syncUI();
     });
   });
+
+  document.querySelectorAll("#fontPicker .font-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#fontPicker .font-card").forEach((c) => c.classList.remove("active"));
+      btn.classList.add("active");
+      const choice = btn.dataset.font;
+      const input = el("fontName");
+      if (choice === "__custom__") {
+        input.classList.remove("hidden");
+        input.focus();
+        input.select();
+      } else {
+        input.classList.add("hidden");
+        input.value = choice;
+      }
+      syncUI();
+    });
+  });
+
+  el("fontName").addEventListener("input", syncUI);
 
   el("durationInput").addEventListener("input", (e) => {
     const val = parseInt(e.target.value, 10);

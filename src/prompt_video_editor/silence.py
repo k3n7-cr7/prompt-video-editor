@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
 import subprocess
 import tempfile
+from pathlib import Path
 
 from prompt_video_editor.media import ensure_binary, probe_video_info
 

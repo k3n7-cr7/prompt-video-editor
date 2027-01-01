@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass
+from pathlib import Path
 
 from prompt_video_editor.media import VideoInfo, ensure_binary, probe_video_info
 from prompt_video_editor.parser import EditSettings
-from prompt_video_editor.reframe import ASPECT_SPECS as SMART_REFRAME_ASPECTS, reframe_video
 from prompt_video_editor.silence import (
     DEFAULT_MIN_SILENCE,
     DEFAULT_NOISE_DB,
@@ -18,6 +17,15 @@ from prompt_video_editor.silence import (
     remove_silence,
 )
 from prompt_video_editor.subtitles import generate_subtitles
+
+SMART_REFRAME_ASPECTS = ("9:16", "1:1")
+
+
+def reframe_video(*args, **kwargs):
+    """Lazily load and invoke the smart reframer (avoids requiring cv2/numpy for --help)."""
+    from prompt_video_editor.reframe import reframe_video as _impl
+
+    return _impl(*args, **kwargs)
 
 RESOLUTIONS: dict[str, tuple[int, int]] = {
     "9:16": (1080, 1920),
@@ -38,6 +46,9 @@ class PipelineOptions:
     uppercase: bool = True
     words_per_caption: int = 1
     animate_captions: bool = True
+    subtitle_position: str = "bottom"
+    whisper_language: str | None = None
+    reframe_mode: str = "accurate"
     fast_crop: bool = False
     keep_temp: bool = False
 
@@ -183,6 +194,7 @@ def run_pipeline(
                 aspect_ratio=settings.aspect_ratio,
                 duration=settings.duration,
                 output_size=(target_width, target_height),
+                mode=opts.reframe_mode,
             )
             info = probe_video_info(working_video)
             already_framed = True
@@ -206,6 +218,8 @@ def run_pipeline(
                     uppercase=opts.uppercase,
                     words_per_caption=opts.words_per_caption,
                     animate=opts.animate_captions,
+                    position=opts.subtitle_position,
+                    language=opts.whisper_language,
                 )
 
         filters = build_video_filters(

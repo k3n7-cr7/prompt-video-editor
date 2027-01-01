@@ -57,3 +57,16 @@ def test_build_ass_document_scales_to_original_landscape_resolution() -> None:
     assert "PlayResY: 1080" in doc
     assert ASS_COLORS["blue"] in doc
     assert "Dialogue: 0,0:00:00.00,0:00:00.50,Default,,0,0,0,,HI\n" in doc
+
+
+def test_build_ass_document_positions() -> None:
+    import pytest
+
+    segs = [{"words": [{"word": "top", "start": 0.0, "end": 0.5}]}]
+    top_doc = build_ass_document(segs, 1080, 1920, position="top", animate=False)
+    center_doc = build_ass_document(segs, 1080, 1920, position="center", animate=False)
+    assert ",8,30,30," in top_doc
+    assert ",5,30,30,0,1\n" in center_doc
+
+    with pytest.raises(ValueError, match="Invalid subtitle position"):
+        build_ass_document(segs, 1080, 1920, position="left")

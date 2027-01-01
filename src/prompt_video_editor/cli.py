@@ -14,8 +14,7 @@ from prompt_video_editor.parser import (
     parse_instruction,
     parse_settings_json,
 )
-from prompt_video_editor.pipeline import PipelineOptions, run_pipeline
-from prompt_video_editor.reframe import REFRAME_MODES
+from prompt_video_editor.pipeline import REFRAME_MODES, PipelineOptions, run_pipeline
 from prompt_video_editor.silence import (
     DEFAULT_MIN_SILENCE,
     DEFAULT_NOISE_DB,

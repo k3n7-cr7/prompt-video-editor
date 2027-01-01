@@ -19,6 +19,7 @@ from prompt_video_editor.silence import (
 from prompt_video_editor.subtitles import generate_subtitles
 
 SMART_REFRAME_ASPECTS = ("9:16", "1:1")
+REFRAME_MODES = ("accurate", "fast")
 
 
 def reframe_video(*args, **kwargs):

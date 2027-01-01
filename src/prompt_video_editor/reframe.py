@@ -735,15 +735,21 @@ def reframe_video(
     )
     cuts = detect_scene_cuts(source, fps)
 
-    frontal = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-    )
-    profile = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_profileface.xml"
-    )
-    if frontal.empty() or profile.empty():
-        cap.release()
-        raise RuntimeError("OpenCV's bundled frontal/profile face detectors are missing.")
+    cascade_cls = getattr(cv2, "CascadeClassifier", None)
+    cv2_data = getattr(cv2, "data", None)
+    frontal = None
+    profile = None
+    if cascade_cls is not None and cv2_data is not None:
+        frontal = cascade_cls(cv2_data.haarcascades + "haarcascade_frontalface_default.xml")
+        profile = cascade_cls(cv2_data.haarcascades + "haarcascade_profileface.xml")
+        if frontal.empty() or profile.empty():
+            frontal, profile = None, None
+    if frontal is None or profile is None:
+        print(
+            "Warning: OpenCV Haar face detectors are unavailable (OpenCV <5 required); "
+            "skipping Haar face detection.",
+            flush=True,
+        )
 
     detector = PersonDetector() if normalized_mode == "accurate" else None
     interval = max(1, round(fps / DETECTIONS_PER_SECOND))
@@ -769,7 +775,11 @@ def reframe_video(
             ok, frame = cap.read()
             if not ok:
                 break
-            faces = find_faces(frame, frontal, profile, top, bottom)
+            faces = (
+                find_faces(frame, frontal, profile, top, bottom)
+                if frontal is not None and profile is not None
+                else []
+            )
             sample_index = (frame_index - current_start) // interval
             people = (
                 detector.find(frame, top, bottom)

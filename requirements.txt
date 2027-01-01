@@ -1,6 +1,6 @@
 numpy>=1.24
 openai-whisper>=20231117
-opencv-python>=4.8
+opencv-python>=4.8,<5
 # Optional for accurate person-tracking reframe (reframe mode='accurate'):
 torch>=2.1
 torchvision>=0.16

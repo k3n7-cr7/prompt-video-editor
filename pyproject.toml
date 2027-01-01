@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prompt-video-editor"
+version = "0.2.0"
+description = "AI prompt-driven video editor with local LLM parsing, silence removal, Whisper subtitles, and smart reframing."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "openai-whisper>=20231117",
+    "opencv-python>=4.8",
+]
+
+[project.optional-dependencies]
+reframe = [
+    "torch>=2.1",
+    "torchvision>=0.16",
+]
+dev = [
+    "pytest>=7.4",
+]
+
+[project.scripts]
+prompt-video-editor = "prompt_video_editor.cli:entrypoint"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

@@ -1,0 +1,8 @@
+numpy>=1.24
+openai-whisper>=20231117
+opencv-python>=4.8
+# Optional for V3 person-tracking reframe (test_reframe_smooth.py):
+torch>=2.1
+torchvision>=0.16
+# Development / testing:
+pytest>=7.4

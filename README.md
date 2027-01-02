@@ -31,8 +31,11 @@ prompt-video-editor/
 │   ├── subtitles.py        # Whisper transcription & styled ASS subtitle builder
 │   ├── reframe.py          # Shot-aware face + person tracking reframer (9:16, 1:1)
 │   ├── framing_editor.py   # Tkinter framing repair GUI & headless MP4 exporter
+│   ├── server.py           # FastAPI backend & render queue for PromptCut Studio UI
+│   ├── web/                # PromptCut Studio HTML/CSS/JS frontend assets
 │   └── media.py            # Shared FFprobe metadata & binary checks
 ├── tests/                  # Unit tests + synthetic FFmpeg lavfi integration tests
+├── serve.py                # PromptCut Studio Web UI launcher (`prompt-video-editor-ui`)
 ├── main.py                 # Backward-compatible CLI wrapper
 ├── remove_silence.py       # Backward-compatible silence removal wrapper
 ├── fix_ranges.py           # Backward-compatible framing editor wrapper
@@ -65,9 +68,9 @@ source .venv/bin/activate
 pip install -e .
 ```
 
-### Full install (includes PyTorch + torchvision for `accurate` person-tracking reframe)
+### Full install (includes Web UI + PyTorch + torchvision for `accurate` person-tracking reframe)
 ```bash
-pip install -e ".[reframe,dev]"
+pip install -e ".[ui,reframe,dev]"
 # or:
 pip install -r requirements.txt
 ```
@@ -81,7 +84,7 @@ pip install -r requirements.txt
 python serve.py --port 8000
 # or: prompt-video-editor-ui --port 8000
 ```
-Open `http://127.0.0.1:8000` in your browser for drag-and-drop uploads, AI prompt parsing, live subtitle/style preview, and one-click MP4 rendering.
+Open `http://127.0.0.1:8000` in your browser for drag-and-drop uploads, AI prompt parsing, visual creator font picker, live subtitle/style preview, and one-click MP4 rendering.
 
 ### 1. Natural-Language Prompt Mode (Ollama)
 ```bash

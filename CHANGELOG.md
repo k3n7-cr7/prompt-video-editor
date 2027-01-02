@@ -4,11 +4,14 @@ All notable changes to **Prompt Video Editor** are documented in this file.
 
 ## [0.3.0] - 2027-01-01
 ### Added
+- **PromptCut Studio Web UI & FastAPI Backend (`serve.py`, `server.py`, `web/`):**
+  - Neo-editorial light studio interface with marquee banner, hinged clapperboard dropzone, live style/caption preview, visual creator font picker (10 fonts + custom), interactive multi-track timeline (`V1`, `A1`, `T1`, `FX`), and background render queue.
+  - REST API endpoints (`/api/health`, `/api/parse`, `/api/upload`, `/api/files/{file_id}`, `/api/jobs`, `/api/jobs/{job_id}`) and `prompt-video-editor-ui` console script.
 - Deterministic CLI presets (`--preset reels|shorts|square|podcast|cinematic`) and `--settings-json` mode bypassing Ollama.
 - Whisper `--language` and `--subtitle-position` (`bottom`, `center`, `top`) options.
 - `--reframe-mode fast` (Haar face-only tracking without PyTorch) and FFmpeg stderr capture in `reframe.py`.
 - Real FFmpeg `lavfi` integration smoke tests (`tests/test_ffmpeg_integration.py`).
-- Multi-version GitHub Actions CI (`ruff` + Python 3.10–3.12 matrix), FFmpeg integration workflow, package build/release workflow, and Dependabot configuration.
+- Multi-version GitHub Actions CI (`ruff` + Python 3.10–3.12 matrix), FFmpeg integration workflow, package build/release workflow, and Dependabot configuration (ignoring OpenCV 5.x major bumps).
 - Comprehensive `README.md` documentation and `prompt-video-editor-fix` console script.
 
 ## [0.2.0] - 2027-01-01

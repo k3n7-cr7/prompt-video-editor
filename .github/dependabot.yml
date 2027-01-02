@@ -9,3 +9,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # OpenCV 5.0.0 removed cv2.CascadeClassifier required by reframe.py Haar face detection.
+      - dependency-name: "opencv-python"
+        versions: [">=5.0.0"]

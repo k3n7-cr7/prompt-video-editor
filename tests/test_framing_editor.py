@@ -13,6 +13,8 @@ from prompt_video_editor.framing_editor import (
     center_at,
     edit_point,
     expression,
+    probe,
+    region,
 )
 
 
@@ -107,3 +109,49 @@ def test_framing_editor_cli_args() -> None:
     assert args.output == "out.mp4"
     assert args.export is True
     assert args.no_preset is True
+
+
+def test_region_and_fractional_fps_ntsc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "ntsc_in.mp4"
+    base = tmp_path / "ntsc_vert.mp4"
+    src.write_bytes(b"src")
+    base.write_bytes(b"base")
+
+    rate = Fraction(24000, 1001)
+    monkeypatch.setattr(
+        "prompt_video_editor.framing_editor.probe",
+        lambda path: (1920, 1080, rate, 240) if path == src else (1080, 1920, rate, 240),
+    )
+    proj = Project(source=src, base=base, use_preset=False)
+    i, j = region(proj, 1.0, 2.5)
+    assert 0 <= i < j <= proj.count
+
+    proj.save([[i, j, [[i, 600], [j - 1, 800]]]])
+    graph = proj.graph()
+    assert "round(t*24000/1001)" in graph
+
+    for bad_a, bad_b in ((-0.1, 1.0), (2.0, 2.0), (3.0, 1.0), (0.0, 99.0), (1.0, 1.0001)):
+        with pytest.raises(ValueError):
+            region(proj, bad_a, bad_b)
+
+
+def test_probe_rejects_zero_frames_or_invalid_rate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clip = tmp_path / "bad.mp4"
+    clip.write_bytes(b"x")
+
+    monkeypatch.setattr(
+        "prompt_video_editor.framing_editor.run",
+        lambda _args: b'{"streams": [{"width": 1920, "height": 1080, "avg_frame_rate": "0/1", "nb_frames": "10"}]}',
+    )
+    with pytest.raises(ValueError, match="Invalid frame rate"):
+        probe(clip)
+
+    monkeypatch.setattr(
+        "prompt_video_editor.framing_editor.run",
+        lambda _args: b'{"streams": [{"width": 1920, "height": 1080, "avg_frame_rate": "30/1", "nb_frames": "0"}]}',
+    )
+    with pytest.raises(ValueError, match="No video frames"):
+        probe(clip)

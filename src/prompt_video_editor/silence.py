@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import subprocess
 import tempfile
@@ -14,6 +15,20 @@ DEFAULT_MIN_SILENCE = 0.3
 DEFAULT_PADDING = 0.10
 
 
+def validate_silence_params(
+    noise_db: float,
+    min_duration: float,
+    padding: float,
+) -> None:
+    """Validate silence detection threshold, duration, and padding bounds."""
+    if not math.isfinite(noise_db) or noise_db >= 0:
+        raise ValueError(f"noise_db must be a finite negative value (dB), got {noise_db!r}.")
+    if not math.isfinite(min_duration) or min_duration <= 0:
+        raise ValueError(f"min_duration must be positive, got {min_duration!r}.")
+    if not math.isfinite(padding) or padding < 0:
+        raise ValueError(f"Silence padding must be non-negative, got {padding!r}.")
+
+
 def compute_keep_segments(
     starts: list[float],
     ends: list[float],
@@ -21,9 +36,9 @@ def compute_keep_segments(
     padding: float = DEFAULT_PADDING,
 ) -> list[tuple[float, float]]:
     """Convert detected silence intervals into non-silent keep ranges."""
-    if total_duration <= 0:
+    if not math.isfinite(total_duration) or total_duration <= 0:
         raise ValueError("Total video duration must be positive.")
-    if padding < 0:
+    if not math.isfinite(padding) or padding < 0:
         raise ValueError("Silence padding must be non-negative.")
 
     unclosed_trailing = len(starts) > len(ends)
@@ -35,10 +50,12 @@ def compute_keep_segments(
     current = 0.0
     last_index = len(starts) - 1
 
-    for idx, (start, end) in enumerate(zip(starts, normalized_ends)):
-        cut_start = min(start + padding, total_duration)
-        is_trailing_unclosed = unclosed_trailing and idx == last_index
-        cut_end = total_duration if is_trailing_unclosed else max(end - padding, cut_start)
+    for idx, (raw_start, raw_end) in enumerate(zip(starts, normalized_ends)):
+        start = max(0.0, min(float(raw_start), total_duration))
+        end = max(start, min(float(raw_end), total_duration))
+        cut_start = 0.0 if start <= 0.0 else min(start + padding, total_duration)
+        at_clip_end = (unclosed_trailing and idx == last_index) or end >= total_duration
+        cut_end = total_duration if at_clip_end else max(end - padding, cut_start)
 
         if cut_start > current:
             keep.append((current, cut_start))
@@ -82,6 +99,8 @@ def remove_silence(
     padding: float = DEFAULT_PADDING,
 ) -> Path:
     """Remove silent segments from input_path and return the resulting media path."""
+    validate_silence_params(noise_db=noise_db, min_duration=min_duration, padding=padding)
+
     source = Path(input_path)
     destination = Path(output_path)
 
@@ -94,7 +113,7 @@ def remove_silence(
 
     print("Detecting silent sections...")
     detect_filter = f"silencedetect=noise={noise_db:g}dB:d={min_duration:g}"
-    result = subprocess.run(
+    detect_result = subprocess.run(
         [
             "ffmpeg",
             "-i", str(source),
@@ -107,11 +126,13 @@ def remove_silence(
         text=True,
         encoding="utf-8",
         errors="replace",
-        check=True,
     )
+    if detect_result.returncode != 0:
+        err_tail = detect_result.stderr.strip()[-500:]
+        raise RuntimeError(f"FFmpeg silence detection failed: {err_tail}")
 
-    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", result.stderr)]
-    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", result.stderr)]
+    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", detect_result.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", detect_result.stderr)]
 
     if not starts:
         print("No silent sections detected; keeping original clip.")
@@ -129,7 +150,7 @@ def remove_silence(
         script_path = Path(tmp_dir) / "silence_filter.txt"
         script_path.write_text(filter_graph, encoding="utf-8")
 
-        subprocess.run(
+        trim_result = subprocess.run(
             [
                 "ffmpeg", "-y",
                 "-loglevel", "error",
@@ -142,8 +163,14 @@ def remove_silence(
                 "-c:a", "aac",
                 str(destination),
             ],
-            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
+        if trim_result.returncode != 0:
+            err_tail = trim_result.stderr.strip()[-500:]
+            raise RuntimeError(f"FFmpeg silence removal failed: {err_tail}")
 
     new_duration = sum(end - start for start, end in keep)
     print("\nEditing completed!")

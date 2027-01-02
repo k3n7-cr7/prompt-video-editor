@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
@@ -114,3 +115,83 @@ def test_upload_and_job_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     list_res = client.get("/api/jobs")
     assert list_res.status_code == 200
     assert len(list_res.json()["jobs"]) == 1
+
+
+def test_upload_guards_and_font_validation(tmp_path: Path) -> None:
+    app = create_app(workspace_dir=tmp_path, max_upload_bytes=16)
+    client = TestClient(app)
+
+    bad_ext = client.post(
+        "/api/upload",
+        files={"file": ("malware.exe", b"1234", "application/octet-stream")},
+    )
+    assert bad_ext.status_code == 400
+
+    too_big = client.post(
+        "/api/upload",
+        files={"file": ("big.mp4", b"x" * 64, "video/mp4")},
+    )
+    assert too_big.status_code == 413
+    assert list((tmp_path / "uploads").iterdir()) == []
+
+    ok = client.post(
+        "/api/upload",
+        files={"file": ("ok.mp4", b"12345678", "video/mp4")},
+    )
+    assert ok.status_code == 200
+    file_id = ok.json()["file_id"]
+
+    bad_font = client.post(
+        "/api/jobs",
+        json={"file_id": file_id, "font_name": "Arial, Bold"},
+    )
+    assert bad_font.status_code == 400
+
+
+def test_concurrent_jobs_isolate_logs_and_cleanup_temp_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    barrier = threading.Barrier(2)
+
+    created_roots: list[Path] = []
+
+    def fake_run_pipeline(input_path, output_path, settings, options):
+        created_roots.append(Path(output_path).parent.parent)
+        tag = f"job-{options.font_name}"
+        print(f"{tag} start")
+        barrier.wait(timeout=3)
+        print(f"{tag} Rendering your video...")
+        Path(output_path).write_bytes(tag.encode())
+        print(f"{tag} AI video editing completed!")
+        return Path(output_path)
+
+    monkeypatch.setattr("prompt_video_editor.server.run_pipeline", fake_run_pipeline)
+
+    app = create_app()
+    with TestClient(app) as client:
+        up = client.post("/api/upload", files={"file": ("a.mp4", b"data", "video/mp4")})
+        assert up.status_code == 200
+        fid = up.json()["file_id"]
+        j1 = client.post("/api/jobs", json={"file_id": fid, "font_name": "Alpha"}).json()["job_id"]
+        j2 = client.post("/api/jobs", json={"file_id": fid, "font_name": "Beta"}).json()["job_id"]
+
+        for jid, expected_tag, other_tag in (
+            (j1, "job-Alpha", "job-Beta"),
+            (j2, "job-Beta", "job-Alpha"),
+        ):
+            data = {}
+            for _ in range(40):
+                data = client.get(f"/api/jobs/{jid}").json()
+                if data["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.05)
+            assert data["status"] == "completed"
+            joined_logs = "\n".join(data["logs"])
+            assert expected_tag in joined_logs
+            assert other_tag not in joined_logs
+            if data.get("output_url"):
+                out_file = client.get(data["output_url"])
+                assert out_file.content == expected_tag.encode()
+
+    assert len(created_roots) == 2
+    assert not created_roots[0].exists()

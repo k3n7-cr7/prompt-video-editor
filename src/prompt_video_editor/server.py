@@ -5,14 +5,15 @@ from __future__ import annotations
 import argparse
 import io
 import shutil
+import sys
 import tempfile
 import threading
 import uuid
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
@@ -32,9 +33,11 @@ from prompt_video_editor.parser import (
     validate_settings,
 )
 from prompt_video_editor.pipeline import REFRAME_MODES, PipelineOptions, run_pipeline
-from prompt_video_editor.subtitles import SUBTITLE_POSITIONS
+from prompt_video_editor.subtitles import SUBTITLE_POSITIONS, sanitize_font_name
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+ALLOWED_UPLOAD_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
+DEFAULT_MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 
 
 class ParseRequest(BaseModel):
@@ -103,30 +106,31 @@ class JobRecord:
 
 
 class _LogStream(io.TextIOBase):
-    """Thread-safe stream capturing stdout lines into a JobRecord."""
+    """Thread-safe stream capturing stdout lines into a single JobRecord."""
 
     def __init__(self, job: JobRecord, lock: threading.Lock) -> None:
         self._job = job
         self._lock = lock
         self._buffer = ""
 
+    def append_line(self, line: str) -> None:
+        cleaned = line.strip()
+        if not cleaned:
+            return
+        with self._lock:
+            self._job.logs.append(cleaned)
+            self._update_stage(cleaned)
+
     def write(self, s: str) -> int:
         self._buffer += s
         while "\n" in self._buffer:
             line, self._buffer = self._buffer.split("\n", 1)
-            cleaned = line.strip()
-            if cleaned:
-                with self._lock:
-                    self._job.logs.append(cleaned)
-                    self._update_stage(cleaned)
+            self.append_line(line)
         return len(s)
 
     def flush(self) -> None:
-        cleaned = self._buffer.strip()
-        if cleaned:
-            with self._lock:
-                self._job.logs.append(cleaned)
-                self._update_stage(cleaned)
+        if self._buffer:
+            self.append_line(self._buffer)
             self._buffer = ""
 
     def _update_stage(self, line: str) -> None:
@@ -143,6 +147,82 @@ class _LogStream(io.TextIOBase):
             self._job.stage = "Completed"
 
 
+class _ThreadLogRouter(io.TextIOBase):
+    """Routes writes from registered worker threads to their isolated _LogStream."""
+
+    def __init__(self, fallback: Any) -> None:
+        self._fallback = fallback
+        self._sinks: dict[int, _LogStream] = {}
+        self._lock = threading.Lock()
+
+    def register(self, tid: int, stream: _LogStream) -> None:
+        with self._lock:
+            self._sinks[tid] = stream
+
+    def unregister(self, tid: int) -> None:
+        with self._lock:
+            self._sinks.pop(tid, None)
+
+    def has_active(self) -> bool:
+        with self._lock:
+            return bool(self._sinks)
+
+    def write(self, s: str) -> int:
+        tid = threading.get_ident()
+        with self._lock:
+            sink = self._sinks.get(tid)
+        if sink is not None:
+            return sink.write(s)
+        return self._fallback.write(s)
+
+    def flush(self) -> None:
+        tid = threading.get_ident()
+        with self._lock:
+            sink = self._sinks.get(tid)
+        if sink is not None:
+            sink.flush()
+        else:
+            self._fallback.flush()
+
+
+_STREAM_LOCK = threading.Lock()
+_STDOUT_ROUTER: _ThreadLogRouter | None = None
+_STDERR_ROUTER: _ThreadLogRouter | None = None
+_ORIG_STDOUT: Any = None
+_ORIG_STDERR: Any = None
+
+
+@contextmanager
+def _capture_thread_logs(stream: _LogStream) -> Iterator[None]:
+    """Capture stdout/stderr for the current thread only without cross-job interleaving."""
+    global _STDOUT_ROUTER, _STDERR_ROUTER, _ORIG_STDOUT, _ORIG_STDERR
+    tid = threading.get_ident()
+    with _STREAM_LOCK:
+        if _STDOUT_ROUTER is None:
+            _ORIG_STDOUT = sys.stdout
+            _ORIG_STDERR = sys.stderr
+            _STDOUT_ROUTER = _ThreadLogRouter(_ORIG_STDOUT)
+            _STDERR_ROUTER = _ThreadLogRouter(_ORIG_STDERR)
+            sys.stdout = _STDOUT_ROUTER
+            sys.stderr = _STDERR_ROUTER
+        assert _STDOUT_ROUTER is not None and _STDERR_ROUTER is not None
+        _STDOUT_ROUTER.register(tid, stream)
+        _STDERR_ROUTER.register(tid, stream)
+    try:
+        yield
+    finally:
+        stream.flush()
+        with _STREAM_LOCK:
+            if _STDOUT_ROUTER is not None and _STDERR_ROUTER is not None:
+                _STDOUT_ROUTER.unregister(tid)
+                _STDERR_ROUTER.unregister(tid)
+                if not _STDOUT_ROUTER.has_active() and not _STDERR_ROUTER.has_active():
+                    sys.stdout = _ORIG_STDOUT
+                    sys.stderr = _ORIG_STDERR
+                    _STDOUT_ROUTER = None
+                    _STDERR_ROUTER = None
+
+
 def _detect_torch_accelerator() -> str:
     try:
         import torch
@@ -157,8 +237,12 @@ def _detect_torch_accelerator() -> str:
         return "unavailable"
 
 
-def create_app(workspace_dir: str | Path | None = None) -> FastAPI:
+def create_app(
+    workspace_dir: str | Path | None = None,
+    max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+) -> FastAPI:
     """Create and configure the FastAPI studio application."""
+    auto_workspace = workspace_dir is None
     root = (
         Path(workspace_dir)
         if workspace_dir is not None
@@ -169,7 +253,15 @@ def create_app(workspace_dir: str | Path | None = None) -> FastAPI:
     uploads_dir.mkdir(parents=True, exist_ok=True)
     outputs_dir.mkdir(parents=True, exist_ok=True)
 
-    app = FastAPI(title="Prompt Video Editor Studio", version="0.3.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> Iterator[None]:
+        try:
+            yield
+        finally:
+            if auto_workspace:
+                shutil.rmtree(root, ignore_errors=True)
+
+    app = FastAPI(title="Prompt Video Editor Studio", version="0.3.0", lifespan=lifespan)
     lock = threading.Lock()
     files_index: dict[str, dict[str, Any]] = {}
     jobs_index: dict[str, JobRecord] = {}
@@ -193,6 +285,10 @@ def create_app(workspace_dir: str | Path | None = None) -> FastAPI:
                 "ffprobe": shutil.which("ffprobe") is not None,
                 "ollama": shutil.which("ollama") is not None,
                 "torch_device": _detect_torch_accelerator(),
+            },
+            "limits": {
+                "max_upload_bytes": max_upload_bytes,
+                "allowed_extensions": sorted(ALLOWED_UPLOAD_EXTENSIONS),
             },
             "options": {
                 "presets": {k: v.to_dict() for k, v in PRESETS.items()},
@@ -229,15 +325,29 @@ def create_app(workspace_dir: str | Path | None = None) -> FastAPI:
     @app.post("/api/upload")
     async def upload_video(file: UploadFile = File(...)) -> dict[str, Any]:
         original_name = Path(file.filename or "clip.mp4").name
-        suffix = Path(original_name).suffix or ".mp4"
+        suffix = Path(original_name).suffix.lower() or ".mp4"
+        if suffix not in ALLOWED_UPLOAD_EXTENSIONS:
+            allowed = ", ".join(sorted(ALLOWED_UPLOAD_EXTENSIONS))
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file extension {suffix!r}. Allowed: {allowed}.",
+            )
+
         file_id = uuid.uuid4().hex[:12]
         dest = uploads_dir / f"{file_id}{suffix}"
 
         size_bytes = 0
         with dest.open("wb") as out:
             while chunk := await file.read(1024 * 1024):
-                out.write(chunk)
                 size_bytes += len(chunk)
+                if size_bytes > max_upload_bytes:
+                    out.close()
+                    dest.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Uploaded file exceeds limit of {max_upload_bytes} bytes.",
+                    )
+                out.write(chunk)
 
         if size_bytes == 0:
             dest.unlink(missing_ok=True)
@@ -295,6 +405,7 @@ def create_app(workspace_dir: str | Path | None = None) -> FastAPI:
 
         try:
             settings = validate_settings(payload.settings)
+            safe_font = sanitize_font_name(payload.font_name)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -323,7 +434,7 @@ def create_app(workspace_dir: str | Path | None = None) -> FastAPI:
             noise_db=payload.noise_db,
             min_silence=payload.min_silence,
             silence_padding=payload.silence_padding,
-            font_name=payload.font_name,
+            font_name=safe_font,
             uppercase=payload.uppercase,
             words_per_caption=payload.words_per_caption,
             animate_captions=payload.animate_captions,
@@ -339,14 +450,13 @@ def create_app(workspace_dir: str | Path | None = None) -> FastAPI:
                 job.stage = "Preparing"
             stream = _LogStream(job, lock)
             try:
-                with redirect_stdout(stream), redirect_stderr(stream):
+                with _capture_thread_logs(stream):
                     run_pipeline(
                         input_path=source_record["path"],
                         output_path=output_path,
                         settings=settings,
                         options=options,
                     )
-                stream.flush()
                 with lock:
                     files_index[output_id] = {
                         "file_id": output_id,
@@ -400,6 +510,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional directory for uploaded/rendered session files.",
     )
+    parser.add_argument(
+        "--max-upload-mb",
+        type=int,
+        default=500,
+        help="Maximum upload size in MB (default: 500).",
+    )
     return parser
 
 
@@ -408,7 +524,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     import uvicorn
 
     args = build_arg_parser().parse_args(argv)
-    app = create_app(workspace_dir=args.workspace)
+    app = create_app(
+        workspace_dir=args.workspace,
+        max_upload_bytes=max(1, args.max_upload_mb) * 1024 * 1024,
+    )
     print(f"Prompt Video Editor Studio running at http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

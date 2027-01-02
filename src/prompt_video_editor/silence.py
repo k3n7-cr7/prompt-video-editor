@@ -155,7 +155,7 @@ def remove_silence(
                 "ffmpeg", "-y",
                 "-loglevel", "error",
                 "-i", str(source),
-                "-filter_complex_script", str(script_path),
+                "-/filter_complex", str(script_path),
                 "-map", "[outv]",
                 "-map", "[outa]",
                 "-c:v", "libx264",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import subprocess
 import tempfile
@@ -24,6 +25,10 @@ IGNORE_BARS_FOR_DETECTION = True
 PERSON_DETECTIONS_PER_SECOND = 4
 PERSON_CONFIDENCE = 0.48
 PRESERVE_WIDE_SHOTS = True
+BALL_CANDIDATE_SCORE = 0.25  # Weak detections only count with repeated evidence.
+Box = tuple[float, float, float, float, float]
+HeadHints = dict[int, list[tuple[Box, float, float]]]
+BallSamples = list[tuple[int, list[Box]]]
 
 ASPECT_SPECS: dict[str, tuple[int, int, int, int]] = {
     "9:16": (9, 16, 1080, 1920),
@@ -365,7 +370,7 @@ class PersonDetector:
         try:
             self.model = (
                 fasterrcnn_mobilenet_v3_large_320_fpn(
-                    weights=weights, box_score_thresh=confidence
+                    weights=weights, box_score_thresh=min(confidence, BALL_CANDIDATE_SCORE)
                 )
                 .eval()
                 .to(self.device)
@@ -376,7 +381,7 @@ class PersonDetector:
                 torch.set_num_threads(min(4, torch.get_num_threads()))
                 self.model = (
                     fasterrcnn_mobilenet_v3_large_320_fpn(
-                        weights=weights, box_score_thresh=confidence
+                        weights=weights, box_score_thresh=min(confidence, BALL_CANDIDATE_SCORE)
                     )
                     .eval()
                     .to(self.device)
@@ -384,6 +389,8 @@ class PersonDetector:
             else:
                 raise
         self.person_label = weights.meta["categories"].index("person")
+        self.ball_label = weights.meta["categories"].index("sports ball")
+        self.balls: list[Box] = []
 
     def find(
         self,
@@ -418,14 +425,16 @@ class PersonDetector:
         scores = result["scores"].detach().cpu().numpy()
         boxes = result["boxes"].detach().cpu().numpy()
         found: list[tuple[float, float, float, float, float]] = []
-        for label, score, box in zip(labels, scores, boxes):
-            if label != self.person_label or score < self.confidence:
+        self.balls = []
+        for label, score, box in zip(labels, scores, boxes, strict=True):
+            ball = label == self.ball_label and score >= BALL_CANDIDATE_SCORE
+            if not ball and (label != self.person_label or score < self.confidence):
                 continue
             x1, y1, x2, y2 = map(float, box)
             x1, x2 = np.clip([x1, x2], 0, frame.shape[1])
             y1, y2 = np.clip([y1, y2], 0, bottom - top)
             if x2 - x1 >= 18 and y2 - y1 >= 28:
-                found.append(
+                (self.balls if ball else found).append(
                     (float(x1), float(y1 + top), float(x2 - x1), float(y2 - y1), float(score))
                 )
         return found
@@ -481,17 +490,23 @@ def person_tracks(
             for ti, track in enumerate(tracks):
                 previous_frame, previous, _ = track[-1]
                 elapsed = (frame - previous_frame) / fps
-                if elapsed <= 0 or elapsed > 2.0:
+                if elapsed <= 0 or elapsed > 0.65:
                     continue
                 ratio = box[3] / max(1.0, previous[3])
-                if not 0.45 <= ratio <= 2.2:
+                # Split tracks before matching a passer-by to an obscured person.
+                width_ratio = box[2] / max(1.0, previous[2])
+                if not 0.45 <= ratio <= 2.2 or not 0.55 <= width_ratio <= 1.82:
                     continue
                 delta = np.abs(box_center(box) - box_center(previous))
                 iou = overlap(box, previous)
                 gx = min(width * 0.24, max(box[2], previous[2]) * 0.55 + width * 0.08 * elapsed)
                 gy = max(picture_height * 0.12, previous[3] * 0.5)
                 if iou > 0.10 or (delta[0] <= gx and delta[1] <= gy):
-                    cost = 1.0 - iou + 0.6 * delta[0] / max(gx, 1.0) + 0.3 * delta[1] / max(gy, 1.0)
+                    cost = (
+                        1.0 - iou + 0.6 * delta[0] / max(gx, 1.0)
+                        + 0.3 * delta[1] / max(gy, 1.0)
+                        + 0.45 * abs(math.log(width_ratio)) + 0.3 * elapsed
+                    )
                     matches.append((cost, ti, oi))
         used_t, used_o = set(), set()
         for _, ti, oi in sorted(matches):
@@ -503,7 +518,34 @@ def person_tracks(
             if oi not in used_o:
                 tracks.append([row])
     expected = sum(people is not None for _, people, _ in samples)
-    return [t for t in tracks if len(t) >= 2 or (expected <= 2 and t[0][1][4] >= 0.8)]
+    reliable = [t for t in tracks if len(t) >= 2 or (expected <= 2 and t[0][1][4] >= 0.8)]
+    return reconnect_tracks(reliable, fps, width)
+
+
+def reconnect_tracks(tracks: list[list[Any]], fps: float, width: int) -> list[list[Any]]:
+    """Join strong, similarly sized fragments separated by a short occlusion."""
+    linked: list[list[Any]] = []
+    for part in tracks:
+        start, box, _ = part[0]
+        options = []
+        for i, previous in enumerate(linked):
+            stop, old, _ = previous[-1]
+            gap = (start - stop) / fps
+            if not 0 < gap <= 1.55 or min(box[4], old[4]) < 0.82:
+                continue
+            if min(len(previous), len(part)) < 3:
+                continue
+            wr, hr = box[2] / old[2], box[3] / old[3]
+            if not 0.65 < wr < 1.55 or not 0.72 < hr < 1.38:
+                continue
+            dx, dy = abs(box_center(old) - box_center(box))
+            if dx <= min(width * 0.2, old[2] * 0.95) and dy < old[3] * 0.32:
+                options.append((dx / width + abs(math.log(wr)) + gap * 0.12, i))
+        if options:
+            linked[min(options)[1]].extend(part)
+        else:
+            linked.append(list(part))
+    return linked
 
 
 def track_rank(track: list[Any], picture_height: int) -> float:
@@ -543,7 +585,7 @@ def group_tracks(
         common = len(p_times & {row[0] for row in other})
         if common < max(2, min(len(primary), len(other)) * 0.45):
             continue
-        similar_size = min(p_height, o_height) >= 0.40 * max(p_height, o_height)
+        similar_size = min(p_height, o_height) >= 0.33 * max(p_height, o_height)
         wide = max(p_height, o_height) <= picture_height * 0.88
         two_visible_faces = (
             min(p_face, o_face) >= 0.40 and max(p_height, o_height) <= picture_height * 0.95
@@ -564,7 +606,7 @@ def single_person_target(
     boxes = box_series(track, frames)
     body_x = boxes[:, 0] + boxes[:, 2] / 2
     matched = [(b, face) for _, b, face in track if face is not None]
-    if matched:
+    if len(matched) >= 2:
         offset_ratio = float(
             np.median(
                 [(f[0] + f[2] / 2 - b[0] - b[2] / 2) / max(b[2], 1.0) for b, f in matched]
@@ -601,6 +643,118 @@ def single_person_target(
     return target, span
 
 
+def head_hint(frame: np.ndarray, box: Box) -> tuple[float, float] | None:
+    """Estimate head x and width in a large upper-body box, even from behind.
+
+    Measure the contrast of the upper silhouette against both side margins.
+    Only use the result if it persists over the track (see close_up_target).
+    """
+    x, y, w, h, _ = box
+    if w < 0.76 * h or h < 0.42 * frame.shape[0]:
+        return None
+    left, right = max(0, round(x - 0.1 * w)), min(frame.shape[1], round(x + 1.1 * w))
+    band = frame[round(y + 0.08 * h) : round(y + 0.39 * h), left:right]
+    if not band.size:
+        return None
+    strip = cv2.resize(band, (100, 12), interpolation=cv2.INTER_AREA)
+    col = np.median(cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY), axis=0)
+    baseline = np.linspace(np.median(col[:7]), np.median(col[-7:]), len(col))
+    contrast = np.convolve(col - baseline, np.ones(5) / 5, mode="same")
+    regions = []
+    for values in (contrast, -contrast):
+        level = np.percentile(values, 92)
+        if level < 16:
+            continue
+        edges = np.diff(np.r_[0, (values > level * 0.5).astype(int), 0])
+        for a, b in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True):
+            if 14 <= b - a <= 68:
+                regions.append((values[a:b].sum(), (a + b) / 2, b - a))
+    if not regions:
+        return None
+    _, center, size = max(regions)
+    scale = (right - left) / len(col)
+    return float(left + center * scale), float(size * scale)
+
+
+def close_up_target(track, hints: HeadHints, frames, fps, target, span):
+    """Use a consistent silhouette to bridge missed face detections in close-ups."""
+    rows = []
+    for i, box, face in track:
+        for parent, x, w in hints.get(i, ()):
+            if parent != box:
+                continue
+            if face is not None and abs(face[0] + face[2] / 2 - x) < w * 0.45:
+                x = 0.55 * x + 0.45 * (face[0] + face[2] / 2)
+            rows.append((i, x, w))
+            break
+    if len(rows) < max(3, 0.65 * len(track)):
+        return target, span, False
+    t, x, w = np.asarray(rows).T
+    size = np.median(w)
+    # Drop isolated contrast peaks and reject unstable size estimates.
+    good = (w > 0.65 * size) & (w < 1.5 * size)
+    good &= abs(x - median_filter(x, 1)) < 0.48 * size
+    if good.sum() < max(3, 0.6 * len(track)):
+        return target, span, False
+    t, x, w = t[good], x[good], w[good]
+    if np.any(np.abs(np.diff(x)) > size * (0.42 + 2.8 * np.diff(t) / fps)):
+        return target, span, False
+    # A consistent face should win over a conflicting background feature.
+    matches = [abs(f[0] + f[2] / 2 - np.interp(i, t, x)) for i, _, f in track if f is not None]
+    if matches and np.median(matches) > size * 0.52:
+        return target, span, False
+    positions = np.searchsorted(t, frames)
+    distance = np.minimum(
+        abs(frames - t[np.maximum(0, positions - 1)]),
+        abs(frames - t[np.minimum(len(t) - 1, positions)]),
+    )
+    blend = np.clip(2 - distance / (0.36 * fps), 0, 1)
+    return (
+        target * (1 - blend) + np.interp(frames, t, x) * blend,
+        span * (1 - blend) + np.interp(frames, t, w) * blend,
+        True,
+    )
+
+
+def ball_target(balls: BallSamples, frames, width, crop_width, picture_height, fps):
+    """Recognize an insert shot of a large ball. Ignore incidental small balls."""
+    candidates = [
+        (
+            i,
+            [
+                b
+                for b in boxes
+                if min(b[2:4]) >= picture_height * 0.37 and 0.72 <= b[2] / max(1, b[3]) <= 1.4
+            ],
+        )
+        for i, boxes in balls
+    ]
+    if sum(bool(b) for _, b in candidates) < 3:
+        return None
+    track = dominant_track(candidates, width, crop_width, fps)
+    if track is None or len(track) < max(3, len(balls) * 0.35):
+        return None
+    if np.max(track[:, 5]) < 0.45 or np.median(track[:, 5]) < 0.31:
+        return None
+    x = np.interp(frames, track[:, 0], median_filter(track[:, 1], 1))
+    size = float(np.median(track[:, 3]))
+    view = min(width, max(crop_width, round(size * 1.08)))
+    return smooth_path(x, size, width, view, fps), view, "sports ball close-up"
+
+
+def protect_close_up(planned, target, span, view, width, fps):
+    """Limit lag near a fast turn without snapping to raw detections."""
+    # The main camera path intentionally trails small movements. As a head
+    # fills more of the crop, use a tighter, gently filtered travel limit.
+    sigma = max(0.5, fps * 0.055)
+    radius = math.ceil(3 * sigma)
+    kernel = np.exp(-0.5 * (np.arange(-radius, radius + 1) / sigma) ** 2)
+    center = np.convolve(np.pad(target, radius, mode="edge"), kernel / kernel.sum(), "valid")
+    room = np.maximum(view * 0.02, (view - span) * 0.15)
+    adjusted = center + room * np.tanh((planned - center) / room)
+    return np.clip(adjusted, view / 2, width - view / 2)
+
+
 def plan_shot(
     start: int,
     end: int,
@@ -609,10 +763,17 @@ def plan_shot(
     crop_width: int,
     picture_height: int,
     fps: float,
+    *,
+    balls: BallSamples | None = None,
+    hints: HeadHints | None = None,
 ) -> tuple[np.ndarray, int, str]:
     """Compute the camera center path, view width, and framing mode for one shot."""
     frames = np.arange(start, end)
     tracks = person_tracks(samples, fps, width, picture_height)
+    if balls and not any(sum(f is not None for _, _, f in tr) >= 2 for tr in tracks):
+        ball = ball_target(balls, frames, width, crop_width, picture_height, fps)
+        if ball is not None:
+            return ball
     if not tracks:
         face_track = dominant_track([(i, faces) for i, _, faces in samples], width, crop_width, fps)
         if face_track is None:
@@ -640,17 +801,29 @@ def plan_shot(
             mode = f"group framing ({len(group)} people)"
         else:
             target, span = single_person_target(primary, samples, frames, picture_height, fps)
-            mode = "face + body tracking" if any(r[2] is not None for r in primary) else "body tracking"
+            mode = (
+                "face + body tracking"
+                if any(r[2] is not None for r in primary)
+                else "body tracking"
+            )
+
+            if hints:
+                target, span, improved = close_up_target(primary, hints, frames, fps, target, span)
+                if improved:
+                    mode = "close-up head tracking"
 
     view = crop_width
     if mode.startswith("group"):
-        needed = float(np.percentile(span, 90))
-        if needed > crop_width * 1.36:
-            target, span = single_person_target(primary, samples, frames, picture_height, fps)
-            mode = "primary subject"
-        elif needed > crop_width * 0.94:
-            view = min(width, round(crop_width * 1.25))
-    return smooth_path(target, span, width, view, fps), view, mode
+        # Keep a single scale for the shot. Allow for breathing room on both sides.
+        view = min(width, max(crop_width, math.ceil(np.max(span) * 1.15)))
+    planned = smooth_path(target, span, width, view, fps)
+    if mode == "close-up head tracking":
+        planned = protect_close_up(planned, target, span, view, width, fps)
+    if mode.startswith("group"):
+        room = np.maximum(0, (view - span) / 2)
+        planned = np.clip(planned, target - room, target + room)
+        planned = np.clip(planned, view / 2, width - view / 2)
+    return planned, view, mode
 
 
 def render_frame(
@@ -665,33 +838,118 @@ def render_frame(
         (int(view_width), int(geometry.crop_height)),
         (float(center - 0.5), float(geometry.y1 + (geometry.crop_height - 1) / 2)),
     )
-    h = min(
-        geometry.output_height,
-        round(geometry.output_height * geometry.crop_width / view_width),
+    h = max(
+        1,
+        min(
+            geometry.output_height,
+            round(geometry.output_height * geometry.crop_width / view_width),
+        ),
     )
     scaled = cv2.resize(crop, (geometry.output_width, h), interpolation=cv2.INTER_CUBIC)
     if h == geometry.output_height:
         return scaled
     pad = (geometry.output_height - h) // 2
-    return cv2.copyMakeBorder(
-        scaled,
-        pad,
-        geometry.output_height - h - pad,
-        0,
-        0,
-        cv2.BORDER_CONSTANT,
-        value=(0, 0, 0),
+    # A defocused extension fills the unused vertical space without stretching people.
+    small = cv2.resize(crop, (96, 96), interpolation=cv2.INTER_AREA)
+    center_width = max(2, round(96 * geometry.crop_width / view_width))
+    left = (96 - center_width) // 2
+    background = cv2.GaussianBlur(small[:, left : left + center_width], (0, 0), 5)
+    background = cv2.convertScaleAbs(background, alpha=0.70)
+    result = cv2.resize(background, (geometry.output_width, geometry.output_height))
+    result[pad : pad + h] = scaled
+    return result
+
+
+def plan_conversation_shot(
+    source: Path,
+    start: int,
+    end: int,
+    samples: list[tuple[int, Any, list[Box]]],
+    width: int,
+    crop_width: int,
+    picture_height: int,
+    fps: float,
+    group_path: np.ndarray,
+    group_view: int,
+    group_mode: str,
+) -> tuple[np.ndarray, int | np.ndarray, str]:
+    """Use optional speaker close-ups only in reliable two-person group shots."""
+    from prompt_video_editor.speaker import (
+        audio_energy_gate,
+        expand_selection,
+        read_audio,
+        score_video_faces,
+        select_speakers,
     )
 
+    if end - start < fps * 3.0:
+        return group_path, group_view, group_mode
+    tracks = person_tracks(samples, fps, width, picture_height)
+    if not tracks:
+        return group_path, group_view, group_mode
+    primary = max(tracks, key=lambda t: track_rank(t, picture_height))
+    group = group_tracks(
+        tracks, primary, picture_height,
+        sum(people is not None for _, people, _ in samples),
+    )
+    # Start with two visible conversational subjects. No identity guesses for crowds.
+    if len(group) != 2:
+        return group_path, group_view, group_mode
+    frames = np.arange(start, end)
+    bodies = [box_series(track, frames) for track in group]
+    # Order is only an internal track index, not a speaker identity.
+    face_rows: list[list[tuple[int, Box]]] = [[], []]
+    for index, _, faces in samples:
+        if index < start or index >= end:
+            continue
+        k = index - start
+        boxes = [tuple(body[k]) + (1.0,) for body in bodies]
+        assignment = assign_faces(boxes, faces)
+        for j, face in assignment.items():
+            # A profile face or a tiny face cannot reliably indicate mouth motion.
+            if face[4] >= 0.99 and min(face[2:4]) >= 30:
+                face_rows[j].append((index, face))
+    if min(map(len, face_rows)) < max(5, int(len(samples) * 0.30)):
+        return group_path, group_view, group_mode + " (insufficient frontal faces)"
+    audio = read_audio(source, start / fps, (end - start) / fps)
+    if not len(audio):
+        return group_path, group_view, group_mode + " (no usable audio)"
+    positions, scores = score_video_faces(source, start, end, fps, face_rows)
+    if len(positions) < 2:
+        return group_path, group_view, group_mode
+    gate = audio_energy_gate(audio, (positions - start) / fps)
+    selected = select_speakers(scores, gate, fps / (positions[1] - positions[0]))
+    choice = expand_selection(positions, selected, frames)
+    if not np.any(choice >= 0):
+        return group_path, group_view, group_mode + " (speaker uncertain)"
+    output_path = group_path.copy()
+    output_view = np.full(len(frames), group_view, dtype=int)
+    # Model each subject independently across the shot, avoiding a pan crossing
+    # the gap between speakers. Switch with a deliberate editorial cut.
+    for j, track in enumerate(group):
+        target, span = single_person_target(track, samples, frames, picture_height, fps)
+        view = min(width, max(crop_width, math.ceil(np.percentile(span, 95) * 1.20)))
+        centers = smooth_path(target, span, width, view, fps)
+        centers = protect_close_up(centers, target, span, view, width, fps)
+        mask = choice == j
+        output_path[mask] = centers[mask]
+        output_view[mask] = view
+    boundaries = np.r_[0, np.flatnonzero(np.diff(choice) != 0) + 1, len(choice)]
+    for a, b in zip(boundaries[:-1], boundaries[1:], strict=True):
+        if choice[a] >= 0:
+            print(f"  Speaker close-up {choice[a] + 1}: "
+                  f"{(start + a) / fps:.2f}-{(start + b) / fps:.2f}s", flush=True)
+    return output_path, output_view, "active speaker / group fallback"
 
-REFRAME_MODES = ("accurate", "fast")
+
+REFRAME_MODES = ("accurate", "fast", "speaker")
 
 
 def reframe_video(
     input_path: str | Path = "input.mp4",
     output_path: str | Path = "smooth_vertical_fixed.mp4",
     aspect_ratio: str = "9:16",
-    duration: int | float | None = None,
+    duration: float | None = None,
     output_size: tuple[int, int] | None = None,
     ignore_bars: bool = IGNORE_BARS_FOR_DETECTION,
     mode: str = "accurate",
@@ -699,7 +957,14 @@ def reframe_video(
     """Reframe input_path to 9:16 or 1:1 with smooth subject tracking."""
     normalized_mode = mode.strip().lower()
     if normalized_mode not in REFRAME_MODES:
-        raise ValueError(f"Invalid reframe mode {mode!r}. Expected 'accurate' or 'fast'.")
+        raise ValueError(f"Invalid reframe mode {mode!r}. Expected one of {REFRAME_MODES}.")
+    # The existing web UI passes "accurate". Allow a per-server launch toggle
+    # until the frontend has a dedicated speaker option. Default stays unchanged.
+    if normalized_mode == "accurate" and os.environ.get("PROMPTCUT_SPEAKER_MODE") == "1":
+        normalized_mode = "speaker"
+    use_speaker = normalized_mode == "speaker"
+    if use_speaker:
+        print("Active speaker framing (experimental) enabled.", flush=True)
 
     source = Path(input_path)
     destination = Path(output_path)
@@ -752,7 +1017,7 @@ def reframe_video(
             flush=True,
         )
 
-    detector = PersonDetector() if normalized_mode == "accurate" else None
+    detector = PersonDetector() if normalized_mode in ("accurate", "speaker") else None
     interval = max(1, round(fps / DETECTIONS_PER_SECOND))
     person_every = max(1, round(DETECTIONS_PER_SECOND / PERSON_DETECTIONS_PER_SECOND))
     print(
@@ -762,14 +1027,17 @@ def reframe_video(
     )
 
     shot_samples = []
+    balls: BallSamples = []
+    hints: HeadHints = {}
     current_start = 0
     samples = []
     frame_index = 0
     print("Analyzing people and faces in each scene...", flush=True)
     while max_frames is None or frame_index < max_frames:
         if frame_index in cuts and frame_index > 0:
-            shot_samples.append((current_start, frame_index, samples))
+            shot_samples.append((current_start, frame_index, samples, balls, hints))
             current_start, samples = frame_index, []
+            balls, hints = [], {}
 
         should_sample = (frame_index - current_start) % interval == 0
         if should_sample:
@@ -787,6 +1055,12 @@ def reframe_video(
                 if detector is not None and sample_index % person_every == 0
                 else None
             )
+            if people is not None:
+                balls.append((frame_index, getattr(detector, "balls", [])))
+                for box in people:
+                    hint = head_hint(frame, box)
+                    if hint is not None:
+                        hints.setdefault(frame_index, []).append((box, *hint))
             samples.append((frame_index, people, faces))
         else:
             # Skip full BGR decoding on frames that are not sampled in Pass 1.
@@ -800,14 +1074,25 @@ def reframe_video(
 
     if frame_index == 0:
         raise RuntimeError("No video frames decoded.")
-    shot_samples.append((current_start, frame_index, samples))
+    shot_samples.append((current_start, frame_index, samples, balls, hints))
 
     path = np.empty(frame_index, dtype=float)
     view_widths = np.empty(frame_index, dtype=int)
-    for start, end, observations in shot_samples:
+    for start, end, observations, balls, hints in shot_samples:
+        if end <= start:
+            continue
         planned, view, mode = plan_shot(
-            start, end, observations, width, geometry.crop_width, bottom - top, fps
+            start, end, observations, width, geometry.crop_width, bottom - top, fps,
+            balls=balls, hints=hints,
         )
+        if use_speaker and mode.startswith("group framing"):
+            try:
+                planned, view, mode = plan_conversation_shot(
+                    source, start, end, observations, width,
+                    geometry.crop_width, bottom - top, fps, planned, view, mode,
+                )
+            except (cv2.error, OSError, subprocess.SubprocessError) as exc:
+                print(f"Speaker analysis unavailable; keeping group framing: {exc}", flush=True)
         path[start:end] = planned
         view_widths[start:end] = view
         print(f"Scene {start / fps:.2f}-{end / fps:.2f}s: {mode}", flush=True)
@@ -839,7 +1124,7 @@ def reframe_video(
         stderr_file.close()
         raise RuntimeError("Could not open FFmpeg stdin pipe.")
     try:
-        for center, view in zip(path, view_widths):
+        for center, view in zip(path, view_widths, strict=True):
             ok, frame = cap.read()
             if not ok:
                 break

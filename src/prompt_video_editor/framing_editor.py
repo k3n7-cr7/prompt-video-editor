@@ -43,8 +43,12 @@ def probe(path: Path) -> tuple[int, int, Fraction, int]:
         )
     )["streams"][0]
     rate = Fraction(data["avg_frame_rate"])
+    if rate <= 0:
+        raise ValueError(f"Invalid frame rate in {path}: {data.get('avg_frame_rate')!r}")
     count = data.get("nb_frames")
     n = int(count) if count and count != "N/A" else round(float(data["duration"]) * float(rate))
+    if n <= 0:
+        raise ValueError(f"No video frames detected in {path}.")
     return int(data["width"]), int(data["height"]), rate, n
 
 

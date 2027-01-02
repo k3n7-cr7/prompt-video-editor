@@ -11,7 +11,12 @@ import pytest
 from prompt_video_editor.framing_editor import Project
 from prompt_video_editor.media import probe_video_info
 from prompt_video_editor.parser import EditSettings
-from prompt_video_editor.pipeline import PipelineOptions, run_pipeline
+from prompt_video_editor.pipeline import (
+    PipelineOptions,
+    build_ffmpeg_command,
+    build_video_filters,
+    run_pipeline,
+)
 from prompt_video_editor.reframe import reframe_video
 from prompt_video_editor.silence import remove_silence
 from prompt_video_editor.subtitles import build_ass_document
@@ -49,18 +54,10 @@ def test_real_ffmpeg_silence_pipeline_and_framing(tmp_path: Path) -> None:
     # 1. Real silence removal on 1-2s silent gap
     no_silence = remove_silence(source, tmp_path / "no_silence.mp4")
     trimmed_info = probe_video_info(no_silence)
+    assert trimmed_info.has_audio is True
     assert trimmed_info.duration < 2.5
 
-    # 2. Real FFmpeg render with zoom + cinematic + ASS subtitles (without Whisper)
-    ass_file = tmp_path / "sample.ass"
-    ass_file.write_text(
-        build_ass_document(
-            [{"words": [{"word": "hello", "start": 0.0, "end": 0.8}]}],
-            width=1080,
-            height=1920,
-        ),
-        encoding="utf-8",
-    )
+    # 2. Real FFmpeg render via run_pipeline with zoom + cinematic
     out_video = run_pipeline(
         source,
         tmp_path / "out_fast.mp4",
@@ -76,8 +73,46 @@ def test_real_ffmpeg_silence_pipeline_and_framing(tmp_path: Path) -> None:
     )
     out_info = probe_video_info(out_video)
     assert (out_info.width, out_info.height) == (1080, 1920)
+    assert out_info.has_audio is True
+    assert out_info.duration == pytest.approx(2.0, abs=0.25)
 
-    # 3. Fast Haar-only smart reframing without PyTorch
+    # 3. Burn real ASS subtitles alongside zoom + cinematic filters
+    ass_file = tmp_path / "sample.ass"
+    ass_file.write_text(
+        build_ass_document(
+            [{"words": [{"word": "hello", "start": 0.0, "end": 0.8}]}],
+            width=1080,
+            height=1920,
+            font_name="Arial",
+        ),
+        encoding="utf-8",
+    )
+    sub_out = tmp_path / "out_ass.mp4"
+    filters = build_video_filters(
+        "9:16",
+        ass_path=ass_file,
+        zoom=True,
+        style="cinematic",
+        target_width=1080,
+        target_height=1920,
+        fps=info.fps,
+    )
+    subprocess.run(
+        build_ffmpeg_command(
+            source_path=source,
+            output_path=sub_out,
+            filters=filters,
+            duration=2,
+            has_audio=True,
+        ),
+        check=True,
+    )
+    sub_info = probe_video_info(sub_out)
+    assert (sub_info.width, sub_info.height) == (1080, 1920)
+    assert sub_info.has_audio is True
+    assert sub_info.duration == pytest.approx(2.0, abs=0.25)
+
+    # 4. Fast Haar-only smart reframing without PyTorch
     reframed = reframe_video(
         source,
         tmp_path / "reframed.mp4",
@@ -88,8 +123,9 @@ def test_real_ffmpeg_silence_pipeline_and_framing(tmp_path: Path) -> None:
     )
     reframed_info = probe_video_info(reframed)
     assert (reframed_info.width, reframed_info.height) == (360, 640)
+    assert reframed_info.has_audio is True
 
-    # 4. Framing editor Project.render on matched wide + vertical renders
+    # 5. Framing editor Project.render on matched wide + vertical renders
     short_wide = tmp_path / "wide_1s.mp4"
     subprocess.run(
         [

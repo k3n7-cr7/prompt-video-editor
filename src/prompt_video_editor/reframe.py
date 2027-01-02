@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -825,31 +826,38 @@ def reframe_video(
         str(temp),
     ]
     rendered = 0
+    stderr_file = tempfile.TemporaryFile(mode="w+b")
     process = subprocess.Popen(
         command,
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+        stderr=stderr_file,
     )
+    if process.stdin is None:
+        process.kill()
+        process.wait()
+        stderr_file.close()
+        raise RuntimeError("Could not open FFmpeg stdin pipe.")
     try:
         for center, view in zip(path, view_widths):
             ok, frame = cap.read()
             if not ok:
                 break
             vertical = render_frame(frame, center, int(view), geometry)
-            assert process.stdin is not None
             process.stdin.write(vertical.tobytes())
             rendered += 1
             if rendered % max(1, round(fps * 5)) == 0:
                 print(f"Rendered {rendered / fps:.0f} seconds...", flush=True)
-        assert process.stdin is not None
         process.stdin.close()
-        stderr_bytes = process.stderr.read() if process.stderr is not None else b""
         exit_code = process.wait()
+        stderr_file.seek(0)
+        stderr_bytes = stderr_file.read()
         if exit_code != 0 or rendered != len(path):
             err_tail = stderr_bytes.decode(errors="replace")[-500:].strip()
             detail = f": {err_tail}" if err_tail else ""
-            raise RuntimeError(f"Rendering failed or did not complete{detail}")
+            raise RuntimeError(
+                f"Rendering failed or incomplete (rendered {rendered}/{len(path)} frames){detail}"
+            )
         temp.replace(destination)
     except BaseException:
         if process.poll() is None:
@@ -858,6 +866,7 @@ def reframe_video(
         temp.unlink(missing_ok=True)
         raise
     finally:
+        stderr_file.close()
         cap.release()
 
     print(f"Completed! Your video is saved as {destination.name}", flush=True)

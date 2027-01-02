@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
 from prompt_video_editor.subtitles import (
     ASS_COLORS,
     build_ass_document,
     collect_caption_events,
     escape_ass_text,
     format_ass_timestamp,
+    generate_subtitles,
+    sanitize_font_name,
 )
 
 
@@ -70,3 +78,48 @@ def test_build_ass_document_positions() -> None:
 
     with pytest.raises(ValueError, match="Invalid subtitle position"):
         build_ass_document(segs, 1080, 1920, position="left")
+
+
+def test_sanitize_font_name_and_scaling_bounds() -> None:
+    assert sanitize_font_name("  Montserrat  ") == "Montserrat"
+    assert sanitize_font_name("   ") == "Arial"
+    for bad in ("Arial, Bold", "Arial\nEvil", "Arial{tag}", "Arial\x00"):
+        with pytest.raises(ValueError, match="Invalid font_name"):
+            sanitize_font_name(bad)
+
+    tiny_doc = build_ass_document([], width=320, height=240)
+    assert "Style: Default,Arial,16," in tiny_doc
+
+    uhd_doc = build_ass_document([], width=2160, height=3840)
+    assert "Style: Default,Arial,160," in uhd_doc
+
+
+def test_generate_subtitles_with_mocked_whisper(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict] = []
+
+    class FakeModel:
+        def transcribe(self, path, **kwargs):
+            calls.append({"path": path, **kwargs})
+            return {"segments": [{"words": [{"word": "namaste", "start": 0.0, "end": 0.6}]}]}
+
+    fake_whisper = ModuleType("whisper")
+    fake_whisper.load_model = lambda name: FakeModel()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "whisper", fake_whisper)
+
+    ass_out = generate_subtitles(
+        video_path=tmp_path / "clip.mp4",
+        output_ass_path=tmp_path / "out.ass",
+        width=1080,
+        height=1920,
+        font_name="Montserrat",
+        language="hi",
+        animate=False,
+    )
+    assert ass_out.is_file()
+    text = ass_out.read_text(encoding="utf-8")
+    assert "Style: Default,Montserrat," in text
+    assert "NAMASTE" in text
+    assert calls == [{"path": str(tmp_path / "clip.mp4"), "word_timestamps": True, "language": "hi"}]

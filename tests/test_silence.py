@@ -105,3 +105,60 @@ def test_remove_silence_runs_ffmpeg_with_filter_script(tmp_path: Path, monkeypat
     result = remove_silence(src, dst)
     assert result == dst
     assert len(calls) == 2
+
+
+def test_compute_keep_segments_clamps_out_of_range_values() -> None:
+    keep = compute_keep_segments([-1.0, 4.0], [1.0, 99.0], total_duration=5.0, padding=0.10)
+    assert len(keep) == 1
+    assert keep[0] == pytest.approx((0.9, 4.1))
+
+
+@pytest.mark.parametrize(
+    ("noise_db", "min_duration", "padding"),
+    [
+        (0.0, 0.3, 0.1),
+        (5.0, 0.3, 0.1),
+        (-25.0, 0.0, 0.1),
+        (-25.0, -0.5, 0.1),
+        (-25.0, 0.3, -0.1),
+    ],
+)
+def test_remove_silence_rejects_invalid_params(
+    tmp_path: Path,
+    noise_db: float,
+    min_duration: float,
+    padding: float,
+) -> None:
+    with pytest.raises(ValueError):
+        remove_silence(
+            tmp_path / "in.mp4",
+            tmp_path / "out.mp4",
+            noise_db=noise_db,
+            min_duration=min_duration,
+            padding=padding,
+        )
+
+
+def test_remove_silence_surfaces_ffmpeg_stderr_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    src = tmp_path / "talking.mp4"
+    src.write_bytes(b"fake")
+
+    monkeypatch.setattr("prompt_video_editor.silence.ensure_binary", lambda _name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(
+        "prompt_video_editor.silence.probe_video_info",
+        lambda _path: VideoInfo(width=1920, height=1080, duration=5.0, has_audio=True),
+    )
+
+    def fake_run(cmd, **_kwargs):
+        if "-af" in cmd:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="", stderr="silence_start: 1.0\nsilence_end: 2.0\n"
+            )
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="codec explosion")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="codec explosion"):
+        remove_silence(src, tmp_path / "out.mp4")

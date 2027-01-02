@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from prompt_video_editor.media import VideoInfo, ensure_binary, probe_video_info
 from prompt_video_editor.parser import EditSettings
@@ -154,11 +155,17 @@ def run_pipeline(
     output_path: str | Path,
     settings: EditSettings,
     options: PipelineOptions | None = None,
+    log_fn: Callable[[str], None] | None = None,
 ) -> Path:
     """Execute silence removal, smart reframing, captioning, effects, and FFmpeg export."""
     opts = options or PipelineOptions()
     source = Path(input_path)
     destination = Path(output_path)
+
+    def emit(message: str) -> None:
+        print(message)
+        if log_fn is not None:
+            log_fn(message)
 
     ensure_binary("ffmpeg")
     info = probe_video_info(source)
@@ -170,7 +177,7 @@ def run_pipeline(
         working_video = source
 
         if settings.remove_silence:
-            print("\nRemoving awkward pauses...")
+            emit("Removing awkward pauses...")
             no_silence_path = temp_root / "no_silence.mp4"
             working_video = remove_silence(
                 input_path=working_video,
@@ -187,7 +194,7 @@ def run_pipeline(
         already_framed = False
 
         if settings.aspect_ratio in SMART_REFRAME_ASPECTS and not opts.fast_crop:
-            print(f"\nSmart reframing video to {settings.aspect_ratio}...")
+            emit(f"Smart reframing video to {settings.aspect_ratio}...")
             reframed_path = temp_root / "reframed.mp4"
             working_video = reframe_video(
                 input_path=working_video,
@@ -200,12 +207,12 @@ def run_pipeline(
             info = probe_video_info(working_video)
             already_framed = True
         elif settings.aspect_ratio in RESOLUTIONS:
-            print(f"Converting video to {settings.aspect_ratio}...")
+            emit(f"Converting video to {settings.aspect_ratio}...")
 
         ass_path: Path | None = None
         if settings.subtitles:
             if not info.has_audio:
-                print("Warning: No audio stream found; skipping Whisper subtitles.")
+                emit("Warning: No audio stream found; skipping Whisper subtitles.")
             else:
                 ass_path = generate_subtitles(
                     video_path=working_video,
@@ -241,10 +248,10 @@ def run_pipeline(
             has_audio=info.has_audio,
         )
 
-        print("\nRendering your video...")
+        emit("Rendering your video...")
         subprocess.run(command, check=True)
-        print("\nAI video editing completed!")
-        print(f"Saved as {destination}")
+        emit("AI video editing completed!")
+        emit(f"Saved as {destination}")
         return destination
     finally:
         if opts.keep_temp:

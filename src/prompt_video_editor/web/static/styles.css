@@ -2005,3 +2005,32 @@ input[type="range"] {
     display: none;
   }
 }
+
+@media (max-width: 720px) {
+  .topbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .preset-strip {
+    order: 3;
+    width: 100%;
+  }
+  .monitor-bar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+  .tl-head {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+  .font-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .clapper-body h2 {
+    font-size: 36px;
+  }
+}

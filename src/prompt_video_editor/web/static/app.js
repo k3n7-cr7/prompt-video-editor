@@ -459,8 +459,14 @@ async function refreshJobsList() {
       const item = document.createElement("div");
       item.className = "job-item";
       const info = document.createElement("div");
-      info.innerHTML = `<div class="job-name">TAKE ${String(jobs.length - i).padStart(2, "0")} · ${job.source_name}</div>
-        <div class="job-sub">${job.settings.aspect_ratio.toUpperCase()} · ${job.stage.toUpperCase()}</div>`;
+      const nameDiv = document.createElement("div");
+      nameDiv.className = "job-name";
+      nameDiv.textContent = `TAKE ${String(jobs.length - i).padStart(2, "0")} · ${job.source_name}`;
+      const subDiv = document.createElement("div");
+      subDiv.className = "job-sub";
+      subDiv.textContent = `${job.settings.aspect_ratio.toUpperCase()} · ${job.stage.toUpperCase()}`;
+      info.appendChild(nameDiv);
+      info.appendChild(subDiv);
       item.appendChild(info);
       if (job.output_url) {
         const dl = document.createElement("a");

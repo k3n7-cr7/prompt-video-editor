@@ -27,6 +27,20 @@ POP_ANIMATION = (
 )
 
 
+def sanitize_font_name(font_name: str) -> str:
+    """Validate and normalize a font family name for safe ASS header output."""
+    if not isinstance(font_name, str):
+        raise ValueError("font_name must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in font_name) or any(
+        ch in font_name for ch in (",", "{", "}", "\n", "\r")
+    ):
+        raise ValueError(
+            "Invalid font_name: commas, braces, newlines, and control characters are not allowed."
+        )
+    cleaned = font_name.strip()
+    return cleaned or "Arial"
+
+
 def format_ass_timestamp(seconds: float) -> str:
     """Format seconds into ASS timestamp H:MM:SS.cc."""
     cs = max(0, round(seconds * 100))
@@ -112,6 +126,7 @@ def build_ass_document(
     if width <= 0 or height <= 0:
         raise ValueError("Subtitle PlayRes dimensions must be positive.")
 
+    safe_font = sanitize_font_name(font_name)
     pos_key = position.strip().lower()
     if pos_key not in SUBTITLE_POSITIONS:
         choices = ", ".join(SUBTITLE_POSITIONS)
@@ -119,9 +134,10 @@ def build_ass_document(
 
     alignment = SUBTITLE_POSITIONS[pos_key]
     selected_color = ASS_COLORS.get(color, ASS_COLORS["yellow"])
-    font_size = max(16, round(min(width, height) * 0.088) if width < height else round(height * 0.065))
+    raw_size = round(min(width, height) * 0.088) if width < height else round(height * 0.065)
     if (width, height) == (1080, 1920):
-        font_size = round(height * 0.052)
+        raw_size = round(height * 0.052)
+    font_size = min(160, max(16, raw_size))
     margin_v = 0 if alignment == 5 else round(height * 0.094)
 
     header = (
@@ -134,7 +150,7 @@ def build_ass_document(
         "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
         "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Default,{font_name},{font_size},{selected_color},"
+        f"Style: Default,{safe_font},{font_size},{selected_color},"
         f"&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,5,2,{alignment},30,30,{margin_v},1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -172,6 +188,7 @@ def generate_subtitles(
     """Transcribe video_path with Whisper and write an ASS subtitle file."""
     import whisper
 
+    safe_font = sanitize_font_name(font_name)
     print("\nLoading Whisper model...")
     model = whisper.load_model(whisper_model)
 
@@ -187,7 +204,7 @@ def generate_subtitles(
         height=height,
         color=color,
         duration_limit=duration_limit,
-        font_name=font_name,
+        font_name=safe_font,
         uppercase=uppercase,
         words_per_caption=words_per_caption,
         animate=animate,
